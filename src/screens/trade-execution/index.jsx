@@ -57,7 +57,11 @@ import {
   DisputeBanner,
 } from "./components.jsx";
 import { declareInstantTradeIfMissing } from "../../utils/instantTradeSignature.js";
-import { submitOldOfferIdSignature } from "../../utils/oldOfferIdSignature.js";
+import {
+  declareOldOfferId,
+  getOwnPgpPublicKeys,
+  isValidOldOfferIdDeclaration,
+} from "../../utils/oldOfferIdSignature.js";
 import {
   getSellOfferIdFromContract,
   verifyContractTradeDetails,
@@ -74,6 +78,8 @@ const TRADE_VERIFICATION_ERRORS = {
     "The trade details of this contract could not be verified against the buyer. Do not release the bitcoin and please contact support.",
   INVALID_INSTANT_TRADE_DECLARATION:
     "The instant trade declaration of your offer could not be verified. Do not release the bitcoin and please contact support.",
+  INVALID_OLD_OFFER_ID:
+    "The original offer of this republished offer could not be verified. Nothing was signed. Please contact support.",
 };
 
 /** escrowVersion 3: buyer-only escrow of a Buy Offer contract, the seller signs nothing */
@@ -604,23 +610,45 @@ export default function TradeExecution() {
 
   // Seller side, before asking mobile to sign the release. Fetches the contract
   // fresh (for the server's validateEncryptedTradeDetails flag and the trade
-  // details) and its sell offer (for the instant trade declaration). Mirrors
-  // mobile's verifyContractTradeDetailsById. Throws an error code on failure.
+  // details) and its sell offer (for the oldOfferId and instant trade
+  // declarations). Mirrors the checks mobile runs before signing
+  // (getEscrowWalletForOffer, verifyContractTradeDetailsById). Throws an
+  // error code on failure.
   async function verifyContractTradeDetailsForRelease(contractId) {
     const contractRes = await get(`/contract/${contractId}`);
     const c = contractRes.ok ? await contractRes.json().catch(() => null) : null;
     if (!c) throw new Error("CONTRACT_NOT_FOUND");
-    if (c.validateEncryptedTradeDetails !== true) return;
-    // the buyer already signed the release when marking the payment as made
+    // buyer-only escrow: not the sell offer's escrow key, and the buyer
+    // already signed the release when marking the payment as made
     if (c.escrowVersion === BUYER_ONLY_ESCROW_VERSION) return;
 
+    // the id from the contract id, not one the server echoes back
     const sellOfferId = getSellOfferIdFromContract(c);
     // owner-only details route: unlike GET /offer/:id (public, online offers
     // only) it still serves the offer once it is in a contract, and it carries
-    // the instantTradeSignature declaration
+    // the oldOfferId and instantTradeSignature declarations
     const offerRes = await get(`/offer/${sellOfferId}/details`);
     const sellOffer = offerRes.ok ? await offerRes.json().catch(() => null) : null;
-    if (!sellOffer) throw new Error("SELL_OFFER_NOT_FOUND");
+    if (!sellOffer || String(sellOffer.id) !== sellOfferId)
+      throw new Error("SELL_OFFER_NOT_FOUND");
+
+    // a republished offer's escrow is signed with the ORIGINAL offer's key:
+    // only trust that oldOfferId if we signed it ourselves (enforced when the
+    // server sets validateOldOfferIdSignature)
+    const { oldOfferId, oldOfferIdSignature, validateOldOfferIdSignature } = sellOffer;
+    const isValidOldOfferId = await isValidOldOfferIdDeclaration({
+      id: sellOfferId,
+      oldOfferId,
+      oldOfferIdSignature,
+      validateOldOfferIdSignature,
+      ownPgpPublicKeys:
+        validateOldOfferIdSignature === true && oldOfferId
+          ? await getOwnPgpPublicKeys(auth)
+          : [],
+    });
+    if (!isValidOldOfferId) throw new Error("INVALID_OLD_OFFER_ID");
+
+    if (c.validateEncryptedTradeDetails !== true) return;
 
     await verifyContractTradeDetails({
       contract: c,
@@ -3014,8 +3042,9 @@ export default function TradeExecution() {
                                 if (data.newOfferId) {
                                   declareInstantTradeIfMissing(data.newOfferId);
                                   // The revived offer declares which offer it
-                                  // came from. Not awaited, never throws.
-                                  submitOldOfferIdSignature(data.newOfferId);
+                                  // came from, checked against the offer we
+                                  // asked to revive. Not awaited, never throws.
+                                  declareOldOfferId(offerId, data.newOfferId);
                                 }
                                 setLiveContract((prev) =>
                                   prev
