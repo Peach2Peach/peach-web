@@ -716,9 +716,9 @@ export default function TradeExecution() {
           ...prev,
           contract: {
             ...prev.contract,
-            mobileActionFundEscrowWasTriggered:
-              c.mobileActionFundEscrowWasTriggered ??
-              prev.contract.mobileActionFundEscrowWasTriggered,
+            mobileActionFundEscrowContractWasTriggered:
+              c.mobileActionFundEscrowContractWasTriggered ??
+              prev.contract.mobileActionFundEscrowContractWasTriggered,
             mobileActionRefundWasTriggered:
               c.mobileActionRefundWasTriggered ??
               prev.contract.mobileActionRefundWasTriggered,
@@ -806,7 +806,7 @@ export default function TradeExecution() {
       if (routeId) savePendingTask(routeId, "refund");
     }
     if (
-      c.mobileActionFundEscrowWasTriggered &&
+      c.mobileActionFundEscrowContractWasTriggered &&
       pendingTaskType !== "fundEscrow"
     ) {
       setPendingTaskType("fundEscrow");
@@ -1072,9 +1072,9 @@ export default function TradeExecution() {
                   ratingSeller: c.ratingSeller ?? prev.contract.ratingSeller ?? null,
                   // Pending-action ids (formerly booleans) — keep in sync so the
                   // "Open Peach App" deep-link button picks up server changes.
-                  mobileActionFundEscrowWasTriggered:
-                    c.mobileActionFundEscrowWasTriggered ??
-                    prev.contract.mobileActionFundEscrowWasTriggered,
+                  mobileActionFundEscrowContractWasTriggered:
+                    c.mobileActionFundEscrowContractWasTriggered ??
+                    prev.contract.mobileActionFundEscrowContractWasTriggered,
                   mobileActionRefundWasTriggered:
                     c.mobileActionRefundWasTriggered ??
                     prev.contract.mobileActionRefundWasTriggered,
@@ -2839,9 +2839,9 @@ export default function TradeExecution() {
                         onCancelTrade={cancelTrade}
                         fundLoading={fundEscrowLoading}
                         fundActionId={
-                          // mobileActionFundEscrowWasTriggered is now an integer id.
+                          // mobileActionFundEscrowContractWasTriggered is now an integer id.
                           // Fall back to a truthy sentinel when only the local task flag is set.
-                          contract.mobileActionFundEscrowWasTriggered ??
+                          contract.mobileActionFundEscrowContractWasTriggered ??
                           (pendingTaskType === "fundEscrow" ||
                           hasPendingTask(routeId, "fundEscrow")
                             ? true
