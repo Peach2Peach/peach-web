@@ -38,6 +38,7 @@ const STATUS_NOTIF = {
   createEscrow:                 { title: "Its a match ! Create escrow",            body: "Fund the escrow for this contract.",     type: "statusChange" },
   fundingAmountDifferent:       { title: "Wrong funding amount",     body: "Escrow funded with unexpected amount.",   type: "warning" },
   payoutPending:                { title: "Payout pending",           body: "Bitcoin is being sent to your wallet.",   type: "statusChange" },
+  claimEscrowRequired:          { title: "You won the dispute",      body: "Receive the bitcoin from your mobile app.", type: "statusChange" },
   refundAddressRequired:        { title: "Refund address needed",    body: "Provide a refund address to continue.",   type: "warning" },
   refundOrReviveRequired:       { title: "Action needed",            body: "Decide whether to refund or republish.",  type: "warning" },
   refundTxSignatureRequired:    { title: "Refund signature needed",  body: "Sign the refund transaction to continue.", type: "warning" },

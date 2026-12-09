@@ -2,6 +2,8 @@
 // Extracted from peach-trades-dashboard.jsx
 // Sub-components live in ./components.jsx, popup in ./MatchesPopup.jsx
 // ─────────────────────────────────────────────────────────────────────────────
+import { finishHalfPublishedBuyOffers } from "../../utils/buyOfferPublish.js";
+import { countersignBuyOfferTradeDetails } from "../../utils/buyOfferTradeDetails.js";
 import { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
 import { SatsAmount } from "../../components/BitcoinAmount.jsx";
@@ -711,6 +713,8 @@ export default function TradesDashboard() {
         v069BuyArr.forEach((o) => {
           o._direction = "buy";
         });
+        // offers whose creation was interrupted: submit their key and declaration
+        finishHalfPublishedBuyOffers(auth, v069BuyArr);
 
         // Debug: decrypt selfEncrypted PM data on own buy offers
         if (auth?.pgpPrivKey) {
@@ -2161,6 +2165,39 @@ export default function TradesDashboard() {
 
         const offerType = trade.direction === "buy" ? "buyOffer" : "sellOffer";
 
+        // Buy offers: countersign the seller's trade details, only after
+        // checking they're authentic and describe this exact trade. Instant
+        // trades never reach this screen, so a request always carries them.
+        let encryptedTradeDetailsBuyerSignature;
+        if (offerType === "buyOffer") {
+          try {
+            encryptedTradeDetailsBuyerSignature =
+              await countersignBuyOfferTradeDetails({
+                encryptedTradeDetails: match._raw.encryptedTradeDetails,
+                encryptedTradeDetailsSellerSignature:
+                  match._raw.encryptedTradeDetailsSellerSignature,
+                sellerPgpPublicKeys: requesterKeys,
+                expected: {
+                  buyer: auth.peachId,
+                  seller: userId,
+                  offerId: trade.id,
+                  amount: trade.amount,
+                  paymentMethod: match._raw.selectedPaymentMethod,
+                  currency: match._raw.selectedCurrency,
+                },
+                buyerPrivKey: auth.pgpPrivKey,
+              });
+          } catch (e) {
+            if (!(e instanceof InvalidTradeDetailsError)) throw e;
+            console.error("[Accept] refusing to countersign buy offer trade details", userId, e.message);
+            setMatchConfirm(null);
+            setMatchError(
+              "The details of this trade request could not be verified, so it can't be accepted. Please reject it or ask the seller to send a new one.",
+            );
+            return;
+          }
+        }
+
         // Sell offers: countersign the buyer's trade details, only after
         // checking they're authentic and describe this exact trade.
         let encryptedTradeDetailsSellerSignature;
@@ -2208,6 +2245,9 @@ export default function TradesDashboard() {
             paymentDataSignature,
             ...(encryptedTradeDetailsSellerSignature
               ? { encryptedTradeDetailsSellerSignature }
+              : {}),
+            ...(encryptedTradeDetailsBuyerSignature
+              ? { encryptedTradeDetailsBuyerSignature }
               : {}),
           }),
         });

@@ -32,6 +32,9 @@ import { isSignedByAnyKey, isValidPeachUserSignature } from "./pgpKeyProof.js";
  * @param {string[]} [p.sellerPgpPublicKeys] - the seller's PROVEN armored PGP public keys
  *   (see getProvenPgpPublicKeys)
  * @param {string|null} [p.instantTradeSignature]
+ * @param {(userId: string, offerId: string, isInstantTrade: boolean) => string} [p.getMessage]
+ *   getBuyOfferInstantTradeDeclarationMessage for a Buy Offer, whose owner
+ *   (the buyer) is then passed as `sellerId` / `sellerPgpPublicKeys`
  * @returns {Promise<boolean>}
  */
 export async function getInstantTradeFromDeclaration({
@@ -39,13 +42,14 @@ export async function getInstantTradeFromDeclaration({
   sellerId,
   sellerPgpPublicKeys = [],
   instantTradeSignature,
+  getMessage = getInstantTradeDeclarationMessage,
 }) {
   if (!instantTradeSignature) throw new Error("INVALID_INSTANT_TRADE_DECLARATION");
 
   const isArmored = instantTradeSignature.includes("-----BEGIN PGP SIGNATURE-----");
   const [isInstantValid, isNotInstantValid] = await Promise.all(
     [true, false].map((isInstant) => {
-      const message = getInstantTradeDeclarationMessage(sellerId, String(offerId), isInstant);
+      const message = getMessage(sellerId, String(offerId), isInstant);
       return isArmored
         ? isSignedByAnyKey(message, instantTradeSignature, sellerPgpPublicKeys.filter(Boolean))
         : isValidPeachUserSignature(message, sellerId, instantTradeSignature);
@@ -74,6 +78,18 @@ export function isInstantTradeSellOffer({ paymentData } = {}) {
 export function getInstantTradeDeclarationMessage(userId, offerId, isInstantTrade) {
   return `I, user ${getSigningPeachId(userId)}, declare that the offer with id ${offerId} ${isInstantTrade ? "is" : "is NOT"} instant trade`;
 }
+
+/**
+ * The Buy Offer sentence. It says "buy offer" on purpose: Sell Offer and Buy
+ * Offer ids are separate sequences, so a Sell Offer declaration with the same
+ * id must not verify. `buyOfferId` is the raw numeric id.
+ */
+export function getBuyOfferInstantTradeDeclarationMessage(userId, buyOfferId, isInstantTrade) {
+  return `I, user ${getSigningPeachId(userId)}, declare that the buy offer with id ${buyOfferId} ${isInstantTrade ? "is" : "is NOT"} instant trade`;
+}
+
+/** Same rule as the server: a Buy Offer is instant trade when it has instant trade criteria. */
+export const isInstantTradeBuyOffer = ({ instantTradeCriteria } = {}) => !!instantTradeCriteria;
 
 function v069Url(auth, path) {
   return `${auth.baseUrl.replace(/\/v1$/, "/v069")}${path}`;
@@ -154,36 +170,72 @@ async function doSubmit(sellOfferId, paymentData) {
       isInstantTradeSellOffer({ paymentData: data }),
     );
 
-    for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
-      if (attempt > 0) await sleep(RETRY_INTERVAL);
-      const label = `(attempt ${attempt + 1}/${MAX_RETRIES + 1}) offer ${sellOfferId}`;
-      try {
-        const instantTradeSignature = await signPGPMessage(message, auth.pgpPrivKey);
-        if (!instantTradeSignature) throw new Error("PGP signing failed");
-        const res = await fetchWithSessionCheck(
-          v069Url(auth, `/sellOffer/${sellOfferId}/instantTradeSignature`),
-          {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              Authorization: `Bearer ${auth.token}`,
-            },
-            body: JSON.stringify({ instantTradeSignature }),
-          },
-        );
-        const body = await res.json().catch(() => null);
-        if (res.ok && body?.success) return true;
-        console.error(
-          `[InstantTradeSignature] rejected ${label}`,
-          `server: ${res.status} ${JSON.stringify(body)}`,
-          `signed: "${message}"`,
-        );
-      } catch (e) {
-        console.error(`[InstantTradeSignature] failed ${label}`, `signed: "${message}"`, e);
-      }
-    }
+    return await postDeclaration(auth, `/sellOffer/${sellOfferId}/instantTradeSignature`, message, `offer ${sellOfferId}`);
   } catch (e) {
     console.error(`[InstantTradeSignature] offer ${sellOfferId}: unexpected error`, e);
   }
   return false;
+}
+
+/**
+ * Signs `message` with our PGP key and posts it to `path`. Tries once plus
+ * MAX_RETRIES retries, RETRY_INTERVAL apart. Resolves to whether it was stored.
+ */
+async function postDeclaration(auth, path, message, what) {
+  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+    if (attempt > 0) await sleep(RETRY_INTERVAL);
+    const label = `(attempt ${attempt + 1}/${MAX_RETRIES + 1}) ${what}`;
+    try {
+      const instantTradeSignature = await signPGPMessage(message, auth.pgpPrivKey);
+      if (!instantTradeSignature) throw new Error("PGP signing failed");
+      const res = await fetchWithSessionCheck(v069Url(auth, path), {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${auth.token}`,
+        },
+        body: JSON.stringify({ instantTradeSignature }),
+      });
+      const body = await res.json().catch(() => null);
+      if (res.ok && body?.success) return true;
+      console.error(
+        `[InstantTradeSignature] rejected ${label}`,
+        `server: ${res.status} ${JSON.stringify(body)}`,
+        `signed: "${message}"`,
+      );
+    } catch (e) {
+      console.error(`[InstantTradeSignature] failed ${label}`, `signed: "${message}"`, e);
+    }
+  }
+  return false;
+}
+
+/**
+ * Declares whether a Buy Offer is instant trade
+ * (POST /v069/buyOffer/:id/instantTradeSignature). Never throws: resolves to
+ * whether the signature was stored. Concurrent calls for the same offer share
+ * one submission.
+ * @param {{ id: string|number, isInstantTrade: boolean }} p
+ */
+export function submitBuyOfferInstantTradeSignature({ id, isInstantTrade }) {
+  const buyOfferId = String(id);
+  const key = `buyOffer:${buyOfferId}`;
+  const running = inFlight.get(key);
+  if (running) return running;
+  const promise = (async () => {
+    try {
+      const auth = window.__PEACH_AUTH__;
+      if (!auth?.token || !auth?.pgpPrivKey || !auth?.peachId) {
+        console.error(`[InstantTradeSignature] buy offer ${buyOfferId}: not logged in`);
+        return false;
+      }
+      const message = getBuyOfferInstantTradeDeclarationMessage(auth.peachId, buyOfferId, isInstantTrade);
+      return await postDeclaration(auth, `/buyOffer/${buyOfferId}/instantTradeSignature`, message, `buy offer ${buyOfferId}`);
+    } catch (e) {
+      console.error(`[InstantTradeSignature] buy offer ${buyOfferId}: unexpected error`, e);
+      return false;
+    }
+  })().finally(() => inFlight.delete(key));
+  inFlight.set(key, promise);
+  return promise;
 }

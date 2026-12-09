@@ -534,6 +534,7 @@ export function HorizontalStepper({
     confirmPaymentRequired: 3,
     releaseEscrow: 3,
     payoutPending: 3,
+    claimEscrowRequired: 3,
     rateUser: 3,
     tradeCompleted: 3,
     // Dispute / cancellation — abort states, unchanged from prior behavior
@@ -2955,6 +2956,7 @@ export function ActionPanel({
   onPendingClick = null,
   paymentSliderKey = 0,
   refundSliderKey = 0,
+  claimSliderKey = 0,
 }) {
   const { tradeStatus: status, role } = scenario;
   const [showConfirm, setShowConfirm] = useState(false);
@@ -3272,6 +3274,27 @@ export function ActionPanel({
                     key={refundSliderKey}
                     label="Sign Refund with mobile app"
                     onConfirm={() => onAction("refund_escrow")}
+                    requiresMobileConfirm
+                  />
+                )}
+              </>
+            )}
+
+            {/* claimEscrowRequired — escrow v4, the buyer won the dispute and
+            takes the coins through the buyer leaf, signed on the phone */}
+            {status === "claimEscrowRequired" && role === "buyer" && (
+              <>
+                {pendingTask === "claimEscrow" ? (
+                  <PendingBtn
+                    label="Confirm in mobile app"
+                    type="claimEscrow"
+                    actionId={scenario.contract?.mobileActionClaimEscrowWasTriggered}
+                  />
+                ) : (
+                  <SlideToConfirm
+                    key={claimSliderKey}
+                    label="Receive the bitcoin"
+                    onConfirm={() => onAction("claim_escrow")}
                     requiresMobileConfirm
                   />
                 )}

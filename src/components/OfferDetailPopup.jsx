@@ -26,6 +26,8 @@ import {
 } from "../utils/pgp.js";
 import { fmtFiat, hasPrice, satsToFiatRaw, PRICE_PLACEHOLDER } from "../utils/format.js";
 import { createEncryptedTradeDetails, getOfferPrice } from "../utils/tradeDetails.js";
+import { createBuyOfferTradeDetails } from "../utils/buyOfferTradeDetails.js";
+import { getEscrowV4TradeRequestFields } from "../utils/escrowV4TradeRequest.js";
 import { getProvenPgpPublicKeys } from "../utils/pgpKeyProof.js";
 import { useSubmitMissingInstantTradeSignature } from "../hooks/useSubmitMissingInstantTradeSignature.js";
 import PeachRating from "./PeachRating.jsx";
@@ -622,8 +624,37 @@ export default function OfferDetailPopup({
 
       // Trade request to a sell offer: the server requires the trade terms,
       // encrypted to the seller's PGP keys and signed by us (the buyer).
+      // To a buy offer, we are the seller: we write them, for both of us.
       let tradeDetailsFields = {};
-      if (offerType === "sellOffer") {
+      if (offerType === "buyOffer") {
+        const buyerId = offer._raw?.user?.id ?? offer._raw?.userId ?? offer.userId;
+        const amount = offer.amount;
+        const premium = offer._raw?.premium ?? offer.premium;
+        const price = getOfferPrice({ amount, premium, prices: allPrices, currency: popupCurrency });
+        if (!price) {
+          onToast(`No market price for ${popupCurrency} — please try again`, "error");
+          setTradeLoading(false);
+          return;
+        }
+        if (!buyerId || !auth.peachId) throw new Error("Missing buyer or seller id");
+        tradeDetailsFields = {
+          ...(await createBuyOfferTradeDetails(
+            {
+              buyer: buyerId,
+              seller: auth.peachId,
+              offerId: offer.id,
+              paymentMethod: pmObj.type,
+              amount,
+              price,
+              premium,
+              currency: popupCurrency,
+            },
+            counterpartyKeys,
+            auth.pgpPrivKey,
+          )),
+          ...(await getEscrowV4TradeRequestFields(auth, offer.id)),
+        };
+      } else if (offerType === "sellOffer") {
         const sellerId = offer._raw?.user?.id ?? offer._raw?.userId ?? offer.userId;
         const amount = offer.amount;
         const premium = offer._raw?.premium ?? offer.premium;
@@ -665,9 +696,10 @@ export default function OfferDetailPopup({
           paymentDataSignature,
           symmetricKeyEncrypted,
           symmetricKeySignature,
-          // Trading against a buy offer means we're the seller, so the escrow
-          // the server sets up for this trade must be a v2 escrow.
-          ...(offerType === "buyOffer" ? { escrowVersion: 2, returnAddress } : {}),
+          // Trading against a buy offer means we're the seller: escrow v4,
+          // with our escrow key, dispute secret and MuSig2 nonce
+          // (tradeDetailsFields), and the address a refund goes to.
+          ...(offerType === "buyOffer" ? { returnAddress } : {}),
           ...tradeDetailsFields,
         }),
       });
@@ -750,9 +782,11 @@ export default function OfferDetailPopup({
       const offerType = offer.type === "bid" ? "buyOffer" : "sellOffer";
 
       let returnAddress = null;
+      let escrowV4Fields = {};
       if (offerType === "buyOffer") {
         returnAddress = await resolveSellerReturnAddress();
         if (!returnAddress) return; // finally{} clears tradeLoading
+        escrowV4Fields = await getEscrowV4TradeRequestFields(auth, offer.id);
       }
 
       const v069Base = auth.baseUrl.replace(/\/v1$/, '/v069');
@@ -772,9 +806,9 @@ export default function OfferDetailPopup({
           paymentDataSignature,
           symmetricKeyEncrypted,
           symmetricKeySignature,
-          // Trading against a buy offer means we're the seller, so the escrow
-          // the server sets up for this trade must be a v2 escrow.
-          ...(offerType === "buyOffer" ? { escrowVersion: 2, returnAddress } : {}),
+          // Trading against a buy offer means we're the seller: escrow v4.
+          // Instant trades carry no trade details.
+          ...(offerType === "buyOffer" ? { returnAddress, ...escrowV4Fields } : {}),
         }),
         signal: controller.signal,
       });

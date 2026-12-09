@@ -199,6 +199,8 @@ export function transformTradeRequest(tr, offer, userProfile) {
       // signature, countersigned by us on accept.
       encryptedTradeDetails: tr.encryptedTradeDetails,
       encryptedTradeDetailsBuyerSignature: tr.encryptedTradeDetailsBuyerSignature,
+      // Buy offers: the seller wrote them, we (the buyer) countersign on accept.
+      encryptedTradeDetailsSellerSignature: tr.encryptedTradeDetailsSellerSignature,
       // only keys the requester proved they own: they vouch for the
       // trade details signature we countersign
       requesterPgpPublicKeys: getProvenPgpPublicKeys({

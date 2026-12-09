@@ -10,8 +10,8 @@ import {
 describe("STATUS_CONFIG", () => {
   const keys = Object.keys(STATUS_CONFIG);
 
-  it("has 31 status entries", () => {
-    expect(keys.length).toBe(31);
+  it("has 32 status entries", () => {
+    expect(keys.length).toBe(32);
   });
 
   it("every entry has required fields", () => {

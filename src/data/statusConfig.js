@@ -33,6 +33,8 @@ export const STATUS_CONFIG = {
   releaseEscrow:       { label: "Release Escrow",        bg: "var(--primary-mild)", color: "var(--primary-dark)", action: true  },
   paymentTooLate:      { label: "Not Paid in Time",      bg: "var(--warning-soft)", color: "var(--warning)", action: true  },
   payoutPending:       { label: "Payout Pending",        bg: "var(--black-5)", color: "var(--black-65)", action: false },
+  // escrow v4: the buyer won the dispute and takes the coins (phone signs)
+  claimEscrowRequired: { label: "Receive Bitcoin",       bg: "var(--primary-mild)", color: "var(--primary-dark)", action: true  },
   rateUser:            { label: "Rate Counterparty",     bg: "var(--primary-mild)", color: "var(--primary-dark)", action: true  },
   dispute:             { label: "Dispute",               bg: "var(--error-bg)", color: "var(--error)", action: true  },
   disputeWithoutEscrowFunded: { label: "Dispute",        bg: "var(--error-bg)", color: "var(--error)", action: true  },
@@ -79,6 +81,7 @@ export const FUSED_STATUS_LABEL = {
   releaseEscrow:                { buy: "Purchase — awaiting release",     sell: "Sale — release escrow" },
   paymentTooLate:               { buy: "Purchase — not paid in time",     sell: "Sale — not paid in time" },
   payoutPending:                { buy: "Purchase — payout pending",       sell: "Sale — payout pending" },
+  claimEscrowRequired:          { buy: "Purchase — receive the bitcoin",  sell: "Sale — payout pending" },
   rateUser:                     { buy: "Purchase — rate seller",          sell: "Sale — rate buyer" },
 
   // ── Dispute / cancel-in-flight ──

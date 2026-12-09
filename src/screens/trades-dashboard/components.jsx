@@ -107,6 +107,7 @@ export const PILL_CONFIG = {
   paymentTooLate:      { bg:"var(--warning-soft)",        color:"var(--warning)", label:"Not paid in time", passive:false },
   // Post-trade
   payoutPending:       { bg:"var(--primary-bg)", color:"var(--primary-dark)", label:"Payout pending",       passive:true  },
+  claimEscrowRequired: { bg:"var(--primary)",    color:"white", label:"Receive bitcoin",   passive:false },
   rateUser:            { bg:"var(--primary)",    color:"white", label:"Rate counterparty", passive:false },
   tradeCompleted:      { bg:"var(--success-bg)", color:"var(--success)", label:"Completed",               passive:true  },
   // Dispute / cancel
