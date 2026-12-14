@@ -1692,6 +1692,157 @@ function TradingRulesCard({ disputeOpen, disabled, onOpenDispute }) {
   );
 }
 
+// ─── ESCROW VERIFICATION CARD (Seller) ───────────────────────────────────────
+// Shown instead of the funding card while the escrow is being checked, or when
+// it failed the check: no address and no QR to fund. The seller can retry (a
+// network error also lands here) or cancel the trade.
+export function EscrowVerificationCard({ status, error, onRetry, onCancelTrade }) {
+  const [showCancelConfirm, setShowCancelConfirm] = useState(false);
+  const buttonStyle = {
+    width: "100%",
+    padding: "10px 14px",
+    borderRadius: 999,
+    border: "1px solid var(--black-10)",
+    background: "var(--surface-2)",
+    color: "var(--black-65)",
+    fontFamily: "Baloo 2, cursive",
+    fontSize: ".82rem",
+    fontWeight: 700,
+    cursor: "pointer",
+  };
+
+  if (status !== "failed") {
+    return (
+      <div style={{ padding: "20px 0", textAlign: "center", fontSize: ".82rem", color: "var(--black-65)" }}>
+        Verifying the escrow address…
+      </div>
+    );
+  }
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+      <div
+        style={{
+          display: "flex",
+          alignItems: "flex-start",
+          gap: 8,
+          background: "var(--error-bg)",
+          border: "1px solid rgba(223,50,31,.2)",
+          borderRadius: 8,
+          padding: "10px 12px",
+          fontSize: ".82rem",
+          color: "var(--error)",
+          fontWeight: 600,
+          lineHeight: 1.5,
+        }}
+      >
+        <IconAlert />
+        <span>{error}</span>
+      </div>
+      <button onClick={onRetry} style={buttonStyle}>
+        Try again
+      </button>
+      {onCancelTrade && (
+        <button onClick={() => setShowCancelConfirm(true)} style={buttonStyle}>
+          Cancel trade
+        </button>
+      )}
+      {showCancelConfirm && (
+        <ConfirmModal
+          title="Cancel trade?"
+          body="Are you sure? Canceling now, after accepting the trade, will negatively impact your reputation."
+          confirmLabel="Yes, cancel"
+          cancelLabel="Keep trade"
+          onConfirm={() => {
+            setShowCancelConfirm(false);
+            onCancelTrade();
+          }}
+          onCancel={() => setShowCancelConfirm(false)}
+        />
+      )}
+    </div>
+  );
+}
+
+// ─── ESCROW V4 SETUP CARD (Seller) ──────────────────────────────────────────
+// Escrow v4: the contract starts without the seller's part of the escrow. Only
+// the phone makes it (the escrow key is fully hardened, the MuSig2 nonce never
+// leaves the phone), so the web asks the phone to send it, like the other
+// mobile actions. The funding card replaces this one once the escrow exists.
+export function EscrowV4SetupCard({ actionId, loading, error, onRequest, onCancelTrade }) {
+  const [showCancelConfirm, setShowCancelConfirm] = useState(false);
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+      <div style={{ fontSize: ".82rem", color: "var(--black-65)", lineHeight: 1.5 }}>
+        Your trade has started. Set up the escrow from your Peach mobile app:
+        your escrow keys are created and kept on your phone. The escrow address
+        to fund appears here once it is done.
+      </div>
+      {actionId ? (
+        <MobilePendingButton
+          label="Request sent — check your phone"
+          type="sellerSubmitEscrowV4Info"
+          actionId={actionId}
+        />
+      ) : (
+        <button
+          onClick={onRequest}
+          disabled={loading}
+          style={{
+            width: "100%",
+            padding: "10px 14px",
+            borderRadius: 999,
+            border: "none",
+            background: "var(--grad)",
+            color: "white",
+            fontFamily: "Baloo 2, cursive",
+            fontSize: ".82rem",
+            fontWeight: 800,
+            cursor: loading ? "default" : "pointer",
+            opacity: loading ? 0.6 : 1,
+          }}
+        >
+          {loading ? "Sending request…" : "Set up escrow in mobile app"}
+        </button>
+      )}
+      {error && (
+        <div style={{ color: "var(--error)", fontSize: ".74rem", fontWeight: 600 }}>
+          {error}
+        </div>
+      )}
+      {onCancelTrade && (
+        <button
+          onClick={() => setShowCancelConfirm(true)}
+          style={{
+            background: "none",
+            border: "none",
+            color: "var(--black-50)",
+            fontSize: ".74rem",
+            fontWeight: 600,
+            cursor: "pointer",
+            textDecoration: "underline",
+          }}
+        >
+          Cancel trade
+        </button>
+      )}
+      {showCancelConfirm && (
+        <ConfirmModal
+          title="Cancel trade?"
+          body="Are you sure? Canceling now, after accepting the trade, will negatively impact your reputation."
+          confirmLabel="Yes, cancel"
+          cancelLabel="Keep trade"
+          onConfirm={() => {
+            setShowCancelConfirm(false);
+            onCancelTrade();
+          }}
+          onCancel={() => setShowCancelConfirm(false)}
+        />
+      )}
+    </div>
+  );
+}
+
 // ─── ESCROW FUNDING CARD (Seller) ────────────────────────────────────────────
 export function EscrowFundingCard({
   address,

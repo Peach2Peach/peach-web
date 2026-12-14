@@ -3,29 +3,28 @@
  *
  *   internal key  MuSig2(buyer, seller)
  *   leaf "buyer"  OP_HASH160 <h(sellerSecret)> OP_EQUALVERIFY <buyer>  OP_CHECKSIG
- *   leaf "seller" OP_HASH160 <h(buyerSecret)>  OP_EQUALVERIFY <seller> OP_CHECKSIG
+ *   leaf "seller" OP_HASH160 <h(buyerSecret)>  OP_EQUALVERIFY <sellerLeaf> OP_CHECKSIG
  *
- * The web never signs for the escrow: the phone holds the keys. The web only
- * needs what can be made from public keys:
- *   - the Buy Offer key and the seller's escrow key, derived from multisigXpub;
- *   - the dispute secret, encrypted to Peach and PGP-signed;
- *   - the seller's MuSig2 nonce, whose secret part is PGP-encrypted to our own
- *     key only. The phone decrypts it when it signs the release;
- *   - the escrow address, rebuilt to check the one the server gives us.
+ * The seller has two keys, one for MuSig2 and one for the seller leaf (refund).
  *
- * Mirrors peach-app/src/utils/escrowV4/{escrowV4,escrowSecret,sellerNonce}.ts.
+ * The web never signs for the escrow and never makes the seller's part of it:
+ * the phone holds the keys and makes the seller's MuSig2 nonce. The web only
+ * needs what can be made from public data:
+ *   - the Buy Offer key, derived from multisigXpub (the seller's escrow keys are
+ *     fully hardened: only the phone can derive it);
+ *   - the buyer's dispute secret, encrypted to Peach and PGP-signed;
+ *   - the escrow address, rebuilt to check the one the server gives us;
+ *   - the seller's Peach ID signature over the seller's escrow data.
+ *
+ * Mirrors peach-app/src/utils/escrowV4/{escrowV4,escrowV4Messages,escrowSecret}.ts.
  */
 import { p2tr, Script, NETWORK, TEST_NETWORK } from "@scure/btc-signer";
-import { keyAggExport, keyAggregate, nonceGen, sortKeys } from "@scure/btc-signer/musig2.js";
-import {
-  derivePublicKeyArmored,
-  encryptForPublicKey,
-  signPGPMessage,
-} from "./pgp.js";
+import { keyAggExport, keyAggregate, sortKeys } from "@scure/btc-signer/musig2.js";
+import { encryptForPublicKey, signPGPMessage } from "./pgp.js";
+import { isValidPeachUserSignature } from "./pgpKeyProof.js";
 
 export const ESCROW_V4_VERSION = 4;
 const SECRET_BYTES = 20;
-const SESSION_ID_BYTES = 32;
 const REGTEST_NETWORK = { ...TEST_NETWORK, bech32: "bcrt" };
 
 export const isEscrowV4 = (offerOrContract) =>
@@ -52,18 +51,20 @@ const leafScript = (secretHash, publicKey) =>
 /**
  * Rebuilds the escrow v4 address from its public parts, exactly as the server
  * and the app do.
- * @param {{ buyerPublicKey: string, sellerPublicKey: string, buyerSecretHash: string, sellerSecretHash: string }} keys
+ * @param {{ buyerPublicKey: string, sellerPublicKey: string, sellerLeafPublicKey: string, buyerSecretHash: string, sellerSecretHash: string }} keys
  * @param {object} [network] - @scure/btc-signer network, mainnet by default
  * @returns {string} the P2TR address
  */
 export function getEscrowV4Address(keys, network = NETWORK) {
   const buyer = fromHex(keys.buyerPublicKey);
   const seller = fromHex(keys.sellerPublicKey);
+  const sellerLeaf = fromHex(keys.sellerLeafPublicKey);
   const buyerSecretHash = fromHex(keys.buyerSecretHash);
   const sellerSecretHash = fromHex(keys.sellerSecretHash);
   if (
     buyer.length !== 33 ||
     seller.length !== 33 ||
+    sellerLeaf.length !== 33 ||
     buyerSecretHash.length !== SECRET_BYTES ||
     sellerSecretHash.length !== SECRET_BYTES
   )
@@ -72,7 +73,7 @@ export function getEscrowV4Address(keys, network = NETWORK) {
   const internalPubKey = keyAggExport(keyAggregate(sortKeys([buyer, seller])));
   const payment = p2tr(
     internalPubKey,
-    [{ script: leafScript(sellerSecretHash, buyer) }, { script: leafScript(buyerSecretHash, seller) }],
+    [{ script: leafScript(sellerSecretHash, buyer) }, { script: leafScript(buyerSecretHash, sellerLeaf) }],
     network,
     true,
   );
@@ -81,22 +82,105 @@ export function getEscrowV4Address(keys, network = NETWORK) {
 }
 
 /**
- * The escrow the server told us about is really MuSig2 of the two traders plus
- * the two hashlocked leaves, with our own key in our own place. Has to pass
- * before the seller funds, the buyer pays, or anyone signs.
- * Throws MISSING_DATA, ESCROW_KEY_MISMATCH, INVALID_ESCROW_V4 or
- * ESCROW_ADDRESS_MISMATCH.
- *
- * @param {{ escrow?: string, escrowV4?: object }} contract - GET /contract/:id
- * @param {"buyer"|"seller"} role
- * @param {string} ownPublicKey - hex, derived from multisigXpub
+ * The message the seller signs with their Peach ID key when sending the
+ * seller's part of the escrow, from the phone. Key order and formatting are
+ * part of the format (same as the server and the apps).
  */
-export function verifyEscrowV4(contract, role, ownPublicKey) {
+export const getEscrowV4SellerDataMessage = (data) =>
+  JSON.stringify({
+    type: "peachEscrowV4SellerData",
+    contractId: data.contractId,
+    buyerId: data.buyerId,
+    sellerPublicKey: data.sellerPublicKey,
+    sellerLeafPublicKey: data.sellerLeafPublicKey,
+    sellerPublicNonce: data.sellerPublicNonce,
+    releaseFeeRate: data.releaseFeeRate,
+    returnAddress: data.returnAddress,
+    peachFeeAddress: data.peachFeeAddress,
+  });
+
+/** true while the contract waits for the seller's phone to send the escrow data */
+export const isWaitingForEscrowV4SellerData = (contract) =>
+  isEscrowV4(contract) &&
+  !contract?.canceled &&
+  !contract?.escrow &&
+  contract?.escrowV4?.sellerDataSubmitted === false;
+
+/**
+ * The escrow the server told us about is really MuSig2 of the two traders plus
+ * the two hashlocked leaves, and the seller's part is exactly what the seller
+ * signed with their Peach ID key (keys, nonce, return address, release fee rate,
+ * Peach fee address). Has to pass before the seller funds, the buyer pays, or
+ * anyone signs.
+ *
+ * As buyer, our own key must be in our own place (derived from multisigXpub).
+ * As seller, we can't derive our keys here (fully hardened, phone only): our
+ * own Peach ID signature over them is the proof that our phone sent them.
+ *
+ * Throws MISSING_DATA, ESCROW_NOT_CREATED, INVALID_SELLER_DATA_SIGNATURE,
+ * ESCROW_KEY_MISMATCH, INVALID_ESCROW_V4 or ESCROW_ADDRESS_MISMATCH.
+ *
+ * @param {object} contract - GET /contract/:id
+ * @param {"buyer"|"seller"} role
+ * @param {{ ownPublicKey?: string, ownPeachId?: string }} own - the Buy Offer
+ *   key (buyer) or our Peach ID (seller)
+ */
+export function verifyEscrowV4(contract, role, { ownPublicKey, ownPeachId } = {}) {
   const keys = contract?.escrowV4;
   if (!keys || !contract.escrow) throw new Error("MISSING_DATA");
-  const ownKey = role === "buyer" ? keys.buyerPublicKey : keys.sellerPublicKey;
-  if (ownKey !== ownPublicKey) throw new Error("ESCROW_KEY_MISMATCH");
-  if (keys.buyerPublicKey === keys.sellerPublicKey) throw new Error("INVALID_ESCROW_V4");
+  const {
+    sellerPublicKey,
+    sellerLeafPublicKey,
+    sellerSecretHash,
+    sellerPublicNonce,
+    returnAddress,
+    releaseFeeRate,
+    peachFeeAddress,
+    sellerDataSignature,
+  } = keys;
+  if (
+    !keys.sellerDataSubmitted ||
+    !sellerPublicKey ||
+    !sellerLeafPublicKey ||
+    !sellerSecretHash ||
+    !sellerPublicNonce ||
+    !returnAddress ||
+    !releaseFeeRate ||
+    !peachFeeAddress ||
+    !sellerDataSignature
+  )
+    throw new Error("ESCROW_NOT_CREATED");
+
+  const buyerId = contract.buyer?.id;
+  const sellerId = contract.seller?.id;
+  if (!buyerId || !sellerId) throw new Error("MISSING_DATA");
+  const message = getEscrowV4SellerDataMessage({
+    contractId: contract.id,
+    buyerId,
+    sellerPublicKey,
+    sellerLeafPublicKey,
+    sellerPublicNonce,
+    releaseFeeRate,
+    returnAddress,
+    peachFeeAddress,
+  });
+  if (!isValidPeachUserSignature(message, sellerId, sellerDataSignature))
+    throw new Error("INVALID_SELLER_DATA_SIGNATURE");
+
+  if (role === "buyer") {
+    if (!ownPublicKey || keys.buyerPublicKey !== ownPublicKey)
+      throw new Error("ESCROW_KEY_MISMATCH");
+  } else if (!ownPeachId || sellerId !== ownPeachId) {
+    throw new Error("ESCROW_KEY_MISMATCH");
+  }
+  // a leaf commits to the x-only key: compare without the parity byte
+  const isLeafKey = (key) => key.slice(2) === sellerLeafPublicKey.slice(2);
+  if (
+    keys.buyerPublicKey === sellerPublicKey ||
+    isLeafKey(sellerPublicKey) ||
+    isLeafKey(keys.buyerPublicKey)
+  )
+    throw new Error("INVALID_ESCROW_V4");
   if (getEscrowV4Address(keys, networkOf(contract.escrow)) !== contract.escrow)
     throw new Error("ESCROW_ADDRESS_MISMATCH");
 }
@@ -118,21 +202,4 @@ export async function createEscrowSecret(peachPgpPublicKey, pgpPrivKey) {
   if (!escrowSecretEncrypted || !escrowSecretSignature)
     throw new Error("Could not prepare the escrow secret");
   return { escrowSecretEncrypted, escrowSecretSignature };
-}
-
-/**
- * The seller's MuSig2 nonce, made when sending the trade request (BIP-327:
- * secret = k1 || k2 || publicKey, 97 bytes; public = k1·G || k2·G, 66 bytes).
- * The public nonce goes to Peach in the clear, the secret one encrypted to our
- * own PGP key only, so that the phone can get it back when it signs.
- * @param {string} escrowPublicKey - hex, the seller's escrow v4 key
- * @param {string} pgpPrivKey - our armored PGP private key
- */
-export async function createSellerNonce(escrowPublicKey, pgpPrivKey) {
-  const nonce = nonceGen(fromHex(escrowPublicKey), undefined, undefined, undefined, undefined, randomBytes(SESSION_ID_BYTES));
-  const ownPgpPublicKey = await derivePublicKeyArmored(pgpPrivKey);
-  const musigSecretNonceEncrypted = await encryptForPublicKey(toHex(nonce.secret), ownPgpPublicKey);
-  nonce.secret.fill(0);
-  if (!musigSecretNonceEncrypted) throw new Error("Could not prepare the escrow nonce");
-  return { musigPublicNonce: toHex(nonce.public), musigSecretNonceEncrypted };
 }

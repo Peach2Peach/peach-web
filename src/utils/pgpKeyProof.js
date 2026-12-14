@@ -36,6 +36,14 @@ export function isValidPeachUserSignature(message, userId, signature) {
 }
 
 /**
+ * A user id is the user's Peach ID public key: 33 bytes compressed, lowercase
+ * hex. Ids come from the server, so check them before signing anything that
+ * names one.
+ */
+export const isPeachUserId = (userId) =>
+  typeof userId === "string" && /^0[23][0-9a-f]{64}$/.test(userId);
+
+/**
  * Keeps only the PGP public keys the user proved they own, as armored
  * strings. The public key is checked exactly as received (no trimming or
  * normalizing), since that is the string that was signed. Entries without a

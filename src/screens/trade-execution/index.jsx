@@ -42,6 +42,8 @@ import {
   CollapsibleAddressSection,
   CollapsibleSection,
   EscrowFundingCard,
+  EscrowVerificationCard,
+  EscrowV4SetupCard,
   FundingDeadlinePill,
   WrongAmountFundedCard,
   ActionPanel,
@@ -69,13 +71,14 @@ import {
 import {
   decryptSymmetricKey,
   getUserProvenPgpPublicKeys,
+  isPeachUserId,
   isSignedByUser,
 } from "../../utils/pgpKeyProof.js";
 import {
   isBuyOfferContract,
   verifyBuyOfferContractTradeDetails,
 } from "../../utils/buyOfferTradeDetails.js";
-import { deriveOwnEscrowV4PubKey } from "../../utils/escrow.js";
+import { deriveBuyerEscrowV4PubKey } from "../../utils/escrow.js";
 import { isEscrowV4, verifyEscrowV4 } from "../../utils/escrowV4.js";
 
 // same copy as mobile's i18n error strings
@@ -96,6 +99,18 @@ const TRADE_VERIFICATION_ERRORS = {
     "The escrow address of this trade could not be verified against your own keys. Do not send any funds or payment. Please contact support.",
   INVALID_ESCROW_V4:
     "The escrow address of this trade could not be verified against your own keys. Do not send any funds or payment. Please contact support.",
+  INVALID_SELLER_DATA_SIGNATURE:
+    "The escrow data of this trade is not the one the seller signed. Do not send any funds or payment. Please contact support.",
+  ESCROW_NOT_CREATED:
+    "The seller hasn't set up the escrow of this trade yet.",
+};
+
+// the seller's checks before funding: same codes, but the copy is about
+// funding (mobile's INVALID_CONTRACT_TRADE_DETAILS_BEFORE_FUNDING)
+const FUNDING_VERIFICATION_ERRORS = {
+  ...TRADE_VERIFICATION_ERRORS,
+  INVALID_CONTRACT_TRADE_DETAILS:
+    "The trade details of this contract could not be verified against the buyer. Do not fund the escrow and please contact support.",
 };
 
 /** escrow v4: MuSig2 escrow of a Buy Offer contract, with two dispute leaves */
@@ -588,6 +603,17 @@ export default function TradeExecution() {
   const paymentMadeRequestedRef = useRef(false);
   const [fundEscrowLoading, setFundEscrowLoading] = useState(false);
   const [fundEscrowError, setFundEscrowError] = useState(null);
+  // seller, funding stage: the escrow address that passed the checks the app
+  // runs before showing it (escrow rebuilt from our own key, trade details).
+  // The funding card is shown only for that exact address
+  const [fundingCheck, setFundingCheck] = useState({
+    status: "pending", // "pending" | "ok" | "failed"
+    verifiedEscrow: null,
+    error: null,
+  });
+  const [fundingCheckAttempt, setFundingCheckAttempt] = useState(0);
+  const [escrowV4SetupLoading, setEscrowV4SetupLoading] = useState(false);
+  const [escrowV4SetupError, setEscrowV4SetupError] = useState(null);
   // Bumped to remount the buyer's "I've sent the payment" slider so it
   // returns to its un-slid state after a hard-block error.
   const [paymentSliderKey, setPaymentSliderKey] = useState(0);
@@ -684,9 +710,17 @@ export default function TradeExecution() {
   // before funding, paying or signing (verifyEscrowV4,
   // verifyBuyOfferContractTradeDetails). Throws an error code on failure.
   async function verifyBuyOfferContract(c, role) {
-    if (isEscrowV4(c)) {
-      if (!auth?.multisigXpub) throw new Error("MISSING_DATA");
-      verifyEscrowV4(c, role, deriveOwnEscrowV4PubKey(auth.multisigXpub, c, role));
+    // no escrow yet (the seller's phone hasn't sent its part): there is no
+    // address or payment details to show, nothing to check
+    if (isEscrowV4(c) && c.escrow) {
+      if (role === "buyer") {
+        if (!auth?.multisigXpub) throw new Error("MISSING_DATA");
+        verifyEscrowV4(c, role, {
+          ownPublicKey: deriveBuyerEscrowV4PubKey(auth.multisigXpub, c),
+        });
+      } else {
+        verifyEscrowV4(c, role, { ownPeachId: auth?.peachId });
+      }
     }
     await verifyBuyOfferContractTradeDetails(c, role, auth.pgpPrivKey);
   }
@@ -731,6 +765,11 @@ export default function TradeExecution() {
             mobileActionClaimEscrowWasTriggered:
               c.mobileActionClaimEscrowWasTriggered ??
               prev.contract.mobileActionClaimEscrowWasTriggered,
+            // taken verbatim: the server stops sending it once the escrow
+            // exists, and a stale id would re-seed the setup task
+            mobileActionSellerSubmitEscrowV4InfoWasTriggered:
+              c.mobileActionSellerSubmitEscrowV4InfoWasTriggered ?? null,
+            escrow: c.escrow ?? prev.contract.escrow,
           },
         };
       });
@@ -826,6 +865,18 @@ export default function TradeExecution() {
       setPendingTaskType("claimEscrow");
       if (routeId) savePendingTask(routeId, "claimEscrow");
     }
+    // only while the contract still waits for the seller's escrow data: the
+    // action id can outlive that stage in liveContract, and seeding from it
+    // later would override e.g. the "release" task right after the slide
+    if (
+      c.mobileActionSellerSubmitEscrowV4InfoWasTriggered &&
+      !c.escrow &&
+      liveContract?.tradeStatus === "createEscrow" &&
+      pendingTaskType !== "sellerSubmitEscrowV4Info"
+    ) {
+      setPendingTaskType("sellerSubmitEscrowV4Info");
+      if (routeId) savePendingTask(routeId, "sellerSubmitEscrowV4Info");
+    }
   }, [liveContract, routeId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── Buyer's payment-made pending task, seeded from the *effective* action ──
@@ -905,6 +956,9 @@ export default function TradeExecution() {
     )
       return;
     if (liveContract.role !== "seller") return;
+    // escrow v4: only the seller's phone can set it up (EscrowV4SetupCard), and
+    // the server refuses this route for it
+    if (isEscrowV4(liveContract.contract)) return;
     escrowCreatedRef.current = true;
     (async () => {
       try {
@@ -991,8 +1045,19 @@ export default function TradeExecution() {
         // sit on the pending button — no status change accompanies it.
         syncPaymentMadeEffective(c);
         if (nextStatus && nextStatus !== signingStatusRef.current) {
+          // the escrow too: the 5s poll skips its full sync once the status
+          // already matches, so a status change caught here must bring it
           setLiveContract((prev) =>
-            prev ? { ...prev, tradeStatus: nextStatus } : prev,
+            prev
+              ? {
+                  ...prev,
+                  tradeStatus: nextStatus,
+                  contract: {
+                    ...prev.contract,
+                    escrow: c.escrow ?? prev.contract?.escrow ?? null,
+                  },
+                }
+              : prev,
           );
           setSigningModal(null);
           if (pendingTaskType) {
@@ -1053,6 +1118,16 @@ export default function TradeExecution() {
         // action leaves the trade in paymentRequired, so there's no status
         // change to ride along with.
         syncPaymentMadeEffective(c);
+        // the escrow address too: on an escrow v4 contract it appears once the
+        // seller's phone sends its part, and the 4s poll may have taken the
+        // status change already, leaving nothing for the guard below to catch
+        if (c.escrow && c.escrow !== liveContract.contract?.escrow) {
+          setLiveContract((prev) =>
+            prev
+              ? { ...prev, contract: { ...prev.contract, escrow: c.escrow } }
+              : prev,
+          );
+        }
         if (!newStatus || newStatus === liveContract.tradeStatus) return;
         setLiveContract((prev) =>
           prev
@@ -1084,6 +1159,8 @@ export default function TradeExecution() {
                   mobileActionClaimEscrowWasTriggered:
                     c.mobileActionClaimEscrowWasTriggered ??
                     prev.contract.mobileActionClaimEscrowWasTriggered,
+                  mobileActionSellerSubmitEscrowV4InfoWasTriggered:
+                    c.mobileActionSellerSubmitEscrowV4InfoWasTriggered ?? null,
                 },
                 cancelationRequested:
                   c.cancelationRequested ?? prev.cancelationRequested,
@@ -1170,6 +1247,68 @@ export default function TradeExecution() {
     status === "createEscrow" ||
     status === "waitingForFunding";
 
+  // Verify the contract before showing the address to fund (seller) or the
+  // counterparty's payment details (contracts from a Buy Offer, either side),
+  // as the app does (TradeInformation): the escrow rebuilt from our own key,
+  // and the trade details. Fails closed: hidden until the check passes for the
+  // escrow address on screen
+  const isBuyOfferTrade = isBuyOfferContract(contract);
+  // escrow v4: the contract waits for the seller's phone to send its part of
+  // the escrow; until then there is no address to fund
+  const awaitingEscrowV4SellerData =
+    role === "seller" &&
+    isFundingStage &&
+    isEscrowV4(contract) &&
+    !contract?.escrow &&
+    !contract?.canceled;
+  const needsFundingCheck = role === "seller" && isFundingStage && !!contract?.escrow;
+  useEffect(() => {
+    if ((role !== "buyer" && role !== "seller") || !contract?.id) return;
+    if (!isBuyOfferTrade && !needsFundingCheck) return;
+    let cancelled = false;
+    setFundingCheck({ status: "pending", verifiedEscrow: null, error: null });
+    (async () => {
+      try {
+        const res = await get(`/contract/${contract.id}`);
+        const c = res.ok ? await res.json().catch(() => null) : null;
+        if (!c) throw new Error("CONTRACT_NOT_FOUND");
+        if (isBuyOfferContract(c)) await verifyBuyOfferContract(c, role);
+        if (!cancelled) setFundingCheck({ status: "ok", verifiedEscrow: c.escrow ?? null, error: null });
+      } catch (e) {
+        if (!cancelled) setFundingCheck({ status: "failed", verifiedEscrow: null, error: e.message });
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [role, isBuyOfferTrade, needsFundingCheck, contract?.id, contract?.escrow, fundingCheckAttempt]);
+  const escrowCheckPassed =
+    fundingCheck.status === "ok" && fundingCheck.verifiedEscrow === (contract?.escrow ?? null);
+  // no address yet: the card shows no address or QR either, nothing to check
+  const fundingAddressVerified = !contract?.escrow || escrowCheckPassed;
+  // only contracts from a Buy Offer carry anything to check before paying
+  const paymentDetailsVerified = !isBuyOfferTrade || escrowCheckPassed;
+  const verificationErrors =
+    role === "seller" && isFundingStage ? FUNDING_VERIFICATION_ERRORS : TRADE_VERIFICATION_ERRORS;
+  const verificationError =
+    verificationErrors[fundingCheck.error] ?? "Failed to verify the trade: " + fundingCheck.error;
+  // the counterparty's payment details are shown: not after cancellation, and
+  // not before the escrow is funded
+  const isPaymentDetailsStage =
+    ![
+      "tradeCanceled",
+      "confirmCancelation",
+      "refundOrReviveRequired",
+      "waitingForBuyerRefund",
+    ].includes(status) &&
+    ![
+      "createEscrow",
+      "fundEscrow",
+      "waitingForFunding",
+      "escrowWaitingForConfirmation",
+    ].includes(status);
+
   // Cancel the contract via POST /contract/:id/cancel. Shared by ActionPanel's
   // onAction("cancel_trade") (paymentTooLate seller + buyer paths) and the
   // seller's funding-stage Cancel button (EscrowFundingCard). Re-fetches to get
@@ -1254,6 +1393,9 @@ export default function TradeExecution() {
     const ratedUserId = counterparty.id;
     if (!ratedUserId || ratedUserId === "unknown") {
       throw new Error("Counterparty id is missing");
+    }
+    if (!isPeachUserId(ratedUserId)) {
+      throw new Error("Counterparty id is not valid");
     }
     if (!auth?.pgpPrivKey) {
       throw new Error("PGP private key unavailable");
@@ -1344,6 +1486,9 @@ export default function TradeExecution() {
               c.mobileActionPaymentConfirmedWasTriggered ?? null,
             mobileActionClaimEscrowWasTriggered:
               c.mobileActionClaimEscrowWasTriggered ?? null,
+            mobileActionSellerSubmitEscrowV4InfoWasTriggered:
+              c.mobileActionSellerSubmitEscrowV4InfoWasTriggered ?? null,
+            escrowVersion: c.escrowVersion ?? null,
           },
           counterparty: (() => {
             const cp = isBuyer ? (c.seller ?? {}) : (c.buyer ?? {});
@@ -2718,19 +2863,21 @@ export default function TradeExecution() {
                 </div> {/* /funding-left-col */}
 
                 {/* Payment details (buyer sees seller's payment info, or vice versa) — moved ABOVE the Actions panel so a buyer about to confirm can read the seller's IBAN without scrolling past the slider. Hidden after cancellation and hidden from buyer until escrow is funded. */}
-                {paymentDetails &&
-                  ![
-                    "tradeCanceled",
-                    "confirmCancelation",
-                    "refundOrReviveRequired",
-                    "waitingForBuyerRefund",
-                  ].includes(status) &&
-                  ![
-                    "createEscrow",
-                    "fundEscrow",
-                    "waitingForFunding",
-                    "escrowWaitingForConfirmation",
-                  ].includes(status) && (
+                {/* Contracts from a Buy Offer: no payment details until the
+                    escrow and the trade details check out */}
+                {paymentDetails && isPaymentDetailsStage && !paymentDetailsVerified && (
+                  <div className="panel-section">
+                    <div className="panel-section-title">
+                      {role === "seller" ? "Buyer" : "Seller"} Payment Details
+                    </div>
+                    <EscrowVerificationCard
+                      status={fundingCheck.status}
+                      error={verificationError}
+                      onRetry={() => setFundingCheckAttempt((n) => n + 1)}
+                    />
+                  </div>
+                )}
+                {paymentDetails && isPaymentDetailsStage && paymentDetailsVerified && (
                     <>
                       {role === "buyer" && contract.escrow && (
                         <CollapsibleAddressSection
@@ -2827,11 +2974,65 @@ export default function TradeExecution() {
                         status === "wrongAmountFundedOnContractRefundWaiting")
                     ) && <div className="panel-section-title">Actions</div>}
 
-                  {/* Escrow funding card — inside actions for seller */}
+                  {/* Escrow funding card — inside actions for seller. Only
+                      for an address that passed the escrow checks */}
+                  {awaitingEscrowV4SellerData && (
+                    <EscrowV4SetupCard
+                      actionId={
+                        contract.mobileActionSellerSubmitEscrowV4InfoWasTriggered ??
+                        (pendingTaskType === "sellerSubmitEscrowV4Info" ||
+                        hasPendingTask(routeId, "sellerSubmitEscrowV4Info")
+                          ? true
+                          : null)
+                      }
+                      loading={escrowV4SetupLoading}
+                      error={escrowV4SetupError}
+                      onCancelTrade={cancelTrade}
+                      onRequest={async () => {
+                        setEscrowV4SetupError(null);
+                        setEscrowV4SetupLoading(true);
+                        try {
+                          const res = await post(
+                            `/contract/${contract.id}/createSellerSubmitEscrowV4InfoPendingAction`,
+                          );
+                          if (!res.ok) {
+                            const err = await res.json().catch(() => null);
+                            throw new Error(
+                              err?.error || err?.message || `HTTP ${res.status}`,
+                            );
+                          }
+                          savePendingTask(routeId, "sellerSubmitEscrowV4Info");
+                          setPendingTaskType("sellerSubmitEscrowV4Info");
+                          await refreshContractMobileActions();
+                        } catch (e) {
+                          setEscrowV4SetupError(
+                            "Failed to send the request: " + e.message,
+                          );
+                        } finally {
+                          setEscrowV4SetupLoading(false);
+                        }
+                      }}
+                    />
+                  )}
                   {role === "seller" &&
+                    !awaitingEscrowV4SellerData &&
                     (status === "fundEscrow" ||
                       status === "createEscrow" ||
-                      status === "waitingForFunding") && (
+                      status === "waitingForFunding") &&
+                    !fundingAddressVerified && (
+                      <EscrowVerificationCard
+                        status={fundingCheck.status}
+                        error={verificationError}
+                        onRetry={() => setFundingCheckAttempt((n) => n + 1)}
+                        onCancelTrade={cancelTrade}
+                      />
+                    )}
+                  {role === "seller" &&
+                    !awaitingEscrowV4SellerData &&
+                    (status === "fundEscrow" ||
+                      status === "createEscrow" ||
+                      status === "waitingForFunding") &&
+                    fundingAddressVerified && (
                       <EscrowFundingCard
                         address={contract.escrow}
                         sats={contract.amount}

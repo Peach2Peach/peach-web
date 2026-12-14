@@ -6,6 +6,7 @@ import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 import {
   getProvenPgpPublicKeys,
   getUserProvenPgpPublicKeys,
+  isPeachUserId,
   isSignedByUser,
   decryptSymmetricKey,
 } from "./pgpKeyProof.js";
@@ -18,6 +19,22 @@ const sign = (message, s = secret) =>
 
 const KEY_A = "-----BEGIN PGP PUBLIC KEY BLOCK-----\nA\n-----END PGP PUBLIC KEY BLOCK-----\n";
 const KEY_B = "-----BEGIN PGP PUBLIC KEY BLOCK-----\nB\n-----END PGP PUBLIC KEY BLOCK-----\n";
+
+describe("isPeachUserId", () => {
+  it("accepts a compressed public key and nothing else", () => {
+    expect(isPeachUserId(userId)).toBe(true);
+    for (const id of [
+      undefined,
+      "unknown",
+      '{"type":"peachEscrowV4BuyerRelease"}',
+      `${userId}\n`,
+      `04${userId.slice(2)}`,
+      userId.slice(0, -2),
+    ]) {
+      expect(isPeachUserId(id)).toBe(false);
+    }
+  });
+});
 
 describe("getProvenPgpPublicKeys", () => {
   it("keeps only keys with a valid proof by the user, as armored strings", () => {

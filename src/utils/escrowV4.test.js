@@ -2,27 +2,29 @@ import { describe, it, expect } from "vitest";
 import { HDKey } from "@scure/bip32";
 import * as bip39 from "@scure/bip39";
 import { secp256k1 } from "@noble/curves/secp256k1.js";
-import { generateEphemeralKeyPair, decryptPGPMessage } from "./pgp.js";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
+import { deriveBuyOfferPubKey, deriveBuyerEscrowV4PubKey } from "./escrow.js";
 import {
-  deriveBuyOfferPubKey,
-  deriveEscrowV4SellerPubKey,
-  deriveOwnEscrowV4PubKey,
-} from "./escrow.js";
-import { createSellerNonce, getEscrowV4Address, verifyEscrowV4 } from "./escrowV4.js";
+  getEscrowV4Address,
+  getEscrowV4SellerDataMessage,
+  isWaitingForEscrowV4SellerData,
+  verifyEscrowV4,
+} from "./escrowV4.js";
 
 const TESTNET_VERSIONS = { private: 0x04358394, public: 0x043587cf };
 const MNEMONIC =
   "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 const toHex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
-const fromHex = (h) => Uint8Array.from(h.match(/../g), (b) => parseInt(b, 16));
 
 /** computed with the server's PeachBitcoinDisputeEscrow on regtest (same vector as the app) */
 const SERVER_VECTOR = {
   buyerPublicKey: "031b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f",
   sellerPublicKey: "024d4b6cd1361032ca9bd2aeb9d900aa4d45d9ead80ac9423374c451a7254d0766",
+  sellerLeafPublicKey: "023c72addb4fdf09af94f0c94d7fe92a386a7e70cf8a1d85916386bb2535c7b1b1",
   buyerSecretHash: "a9592ad6e8b4b5042937a3ee0d425d17c40d04b3",
   sellerSecretHash: "eb7d1249ee380c3bcbe709c1554d7fbb30057576",
-  address: "bcrt1p0t92lka0ahdw8zy0ajyp3fqhgwcjkzkh2dwgp7vmzgrp8l4nw0qs67p2le",
+  address: "bcrt1p20fd9rhu6dsx6n25sf5d8vg5p27l4umr79xxmq3j3mcld63lpvvs7zn6r8",
 };
 
 const root = HDKey.fromMasterSeed(bip39.mnemonicToSeedSync(MNEMONIC), TESTNET_VERSIONS);
@@ -34,19 +36,11 @@ describe("escrow v4 keys", () => {
       toHex(root.derive("m/84'/1'/0'/55'/4/12").publicKey),
     );
   });
-  it("derives the seller escrow key at 55'/5/<id>", () => {
-    expect(deriveEscrowV4SellerPubKey(multisigXpub, "12")).toBe(
-      toHex(root.derive("m/84'/1'/0'/55'/5/12").publicKey),
-    );
-  });
-  it("picks our own key by role", () => {
-    const contract = { buyOffer69Id: 7 };
-    expect(deriveOwnEscrowV4PubKey(multisigXpub, contract, "buyer")).toBe(
+  it("derives our own key as buyer from the contract's Buy Offer id", () => {
+    expect(deriveBuyerEscrowV4PubKey(multisigXpub, { buyOffer69Id: 7 })).toBe(
       deriveBuyOfferPubKey(multisigXpub, 7),
     );
-    expect(deriveOwnEscrowV4PubKey(multisigXpub, contract, "seller")).toBe(
-      deriveEscrowV4SellerPubKey(multisigXpub, 7),
-    );
+    expect(() => deriveBuyerEscrowV4PubKey(multisigXpub, {})).toThrow("MISSING_DATA");
   });
 });
 
@@ -63,52 +57,140 @@ describe("getEscrowV4Address", () => {
   });
 });
 
-describe("verifyEscrowV4", () => {
-  const { address, ...keys } = SERVER_VECTOR;
-  const contract = { escrow: address, escrowV4: keys };
-
-  it("passes for our own key in our own place", () => {
-    expect(() => verifyEscrowV4(contract, "buyer", keys.buyerPublicKey)).not.toThrow();
-    expect(() => verifyEscrowV4(contract, "seller", keys.sellerPublicKey)).not.toThrow();
-  });
-  it("refuses an escrow without our key", () => {
-    expect(() => verifyEscrowV4(contract, "seller", keys.buyerPublicKey)).toThrow(
-      "ESCROW_KEY_MISMATCH",
-    );
-  });
-  it("refuses an address that isn't the escrow of these keys", () => {
-    expect(() =>
-      verifyEscrowV4(
-        { ...contract, escrowV4: { ...keys, buyerSecretHash: "00".repeat(20) } },
-        "seller",
-        keys.sellerPublicKey,
-      ),
-    ).toThrow("ESCROW_ADDRESS_MISMATCH");
-  });
-  it("refuses a contract without escrow v4 data", () => {
-    expect(() => verifyEscrowV4({ escrow: address }, "buyer", keys.buyerPublicKey)).toThrow(
-      "MISSING_DATA",
+// the same vectors as the server's escrowV4SellerData.spec.ts and the app
+describe("escrow v4 signed messages", () => {
+  it("builds the seller data message with a fixed key order", () => {
+    expect(
+      getEscrowV4SellerDataMessage({
+        peachFeeAddress: "bcrt1qfee",
+        returnAddress: "bcrt1qreturn",
+        releaseFeeRate: 3,
+        sellerPublicNonce: "aa",
+        sellerPublicKey: "02bb",
+        sellerLeafPublicKey: "02cc",
+        buyerId: "03buyer",
+        contractId: "1-2",
+      }),
+    ).toBe(
+      '{"type":"peachEscrowV4SellerData","contractId":"1-2","buyerId":"03buyer",' +
+        '"sellerPublicKey":"02bb","sellerLeafPublicKey":"02cc",' +
+        '"sellerPublicNonce":"aa","releaseFeeRate":3,' +
+        '"returnAddress":"bcrt1qreturn","peachFeeAddress":"bcrt1qfee"}',
     );
   });
 });
 
-describe("createSellerNonce", () => {
-  it("makes a BIP-327 nonce whose secret only we can read", async () => {
-    const { privateKeyArmored } = await generateEphemeralKeyPair();
-    const escrowPublicKey = deriveEscrowV4SellerPubKey(multisigXpub, 3);
+describe("verifyEscrowV4", () => {
+  const { address, ...keys } = SERVER_VECTOR;
+  const sellerSecret = secp256k1.utils.randomSecretKey();
+  const sellerId = bytesToHex(secp256k1.getPublicKey(sellerSecret, true));
+  const otherSecret = secp256k1.utils.randomSecretKey();
+  const buyerId = bytesToHex(secp256k1.getPublicKey(otherSecret, true));
+  const signed = {
+    sellerPublicNonce: "02".repeat(66),
+    returnAddress: "bcrt1qreturn",
+    releaseFeeRate: 3,
+    peachFeeAddress: "bcrt1qfee",
+  };
+  const signAs = (secret, message) =>
+    bytesToHex(secp256k1.sign(sha256(utf8ToBytes(message)), secret, { prehash: false }));
+  const messageOf = (contractId, escrowV4) =>
+    getEscrowV4SellerDataMessage({ contractId, buyerId, ...escrowV4 });
+  const escrowV4 = {
+    ...keys,
+    ...signed,
+    sellerDataSubmitted: true,
+    sellerDataSignature: signAs(sellerSecret, messageOf("1-2", { ...keys, ...signed })),
+  };
+  const contract = {
+    id: "1-2",
+    escrow: address,
+    buyer: { id: buyerId },
+    seller: { id: sellerId },
+    escrowV4,
+  };
+  const asBuyer = { ownPublicKey: keys.buyerPublicKey };
+  const asSeller = { ownPeachId: sellerId };
 
-    const { musigPublicNonce, musigSecretNonceEncrypted } = await createSellerNonce(
-      escrowPublicKey,
-      privateKeyArmored,
+  it("passes for the buyer's own key, and for the seller's own signed data", () => {
+    expect(() => verifyEscrowV4(contract, "buyer", asBuyer)).not.toThrow();
+    expect(() => verifyEscrowV4(contract, "seller", asSeller)).not.toThrow();
+  });
+  it("refuses an escrow without our key, or a contract that isn't ours", () => {
+    expect(() =>
+      verifyEscrowV4(contract, "buyer", { ownPublicKey: keys.sellerPublicKey }),
+    ).toThrow("ESCROW_KEY_MISMATCH");
+    expect(() => verifyEscrowV4(contract, "seller", { ownPeachId: buyerId })).toThrow(
+      "ESCROW_KEY_MISMATCH",
     );
-
-    expect(musigPublicNonce).toHaveLength(132);
-    const secretHex = await decryptPGPMessage(musigSecretNonceEncrypted, privateKeyArmored);
-    const secret = fromHex(secretHex);
-    // k1 || k2 || publicKey, the layout the app's musig addExternalNonce reads
-    expect(secret).toHaveLength(97);
-    expect(toHex(secret.subarray(64))).toBe(escrowPublicKey);
-    const point = (k) => toHex(secp256k1.getPublicKey(k, true));
-    expect(musigPublicNonce).toBe(point(secret.subarray(0, 32)) + point(secret.subarray(32, 64)));
+  });
+  it("refuses seller data that is not what the seller signed", () => {
+    for (const changed of [
+      { releaseFeeRate: 4 },
+      { peachFeeAddress: "bcrt1qother" },
+      { returnAddress: "bcrt1qother" },
+      { sellerPublicNonce: "03".repeat(66) },
+      { sellerLeafPublicKey: keys.buyerPublicKey },
+    ]) {
+      expect(() =>
+        verifyEscrowV4({ ...contract, escrowV4: { ...escrowV4, ...changed } }, "buyer", asBuyer),
+      ).toThrow("INVALID_SELLER_DATA_SIGNATURE");
+    }
+    // signed by someone else than the seller
+    expect(() =>
+      verifyEscrowV4(
+        {
+          ...contract,
+          escrowV4: {
+            ...escrowV4,
+            sellerDataSignature: signAs(otherSecret, messageOf("1-2", escrowV4)),
+          },
+        },
+        "seller",
+        asSeller,
+      ),
+    ).toThrow("INVALID_SELLER_DATA_SIGNATURE");
+    // signed for another contract
+    expect(() => verifyEscrowV4({ ...contract, id: "1-3" }, "seller", asSeller)).toThrow(
+      "INVALID_SELLER_DATA_SIGNATURE",
+    );
+  });
+  it("refuses a leaf key that is also a MuSig2 key, in either parity", () => {
+    const flipParity = (key) => (key.startsWith("02") ? "03" : "02") + key.slice(2);
+    for (const key of [keys.sellerPublicKey, keys.buyerPublicKey].flatMap((k) => [k, flipParity(k)])) {
+      const changed = { ...escrowV4, sellerLeafPublicKey: key };
+      const resigned = {
+        ...changed,
+        sellerDataSignature: signAs(sellerSecret, messageOf("1-2", changed)),
+      };
+      expect(() => verifyEscrowV4({ ...contract, escrowV4: resigned }, "buyer", asBuyer)).toThrow(
+        "INVALID_ESCROW_V4",
+      );
+    }
+  });
+  it("refuses an address that isn't the escrow of these keys", () => {
+    expect(() =>
+      verifyEscrowV4({ ...contract, escrow: "bcrt1qnottheescrow" }, "seller", asSeller),
+    ).toThrow("ESCROW_ADDRESS_MISMATCH");
+  });
+  it("refuses a contract before the seller's phone sent the escrow data", () => {
+    expect(() =>
+      verifyEscrowV4(
+        { ...contract, escrowV4: { ...keys, sellerDataSubmitted: false } },
+        "buyer",
+        asBuyer,
+      ),
+    ).toThrow("ESCROW_NOT_CREATED");
+    expect(() => verifyEscrowV4({ escrow: address }, "buyer", asBuyer)).toThrow("MISSING_DATA");
+  });
+  it("knows when the contract waits for the seller's phone", () => {
+    const waiting = {
+      escrowVersion: 4,
+      escrow: null,
+      escrowV4: { sellerDataSubmitted: false },
+    };
+    expect(isWaitingForEscrowV4SellerData(waiting)).toBe(true);
+    expect(isWaitingForEscrowV4SellerData({ ...waiting, canceled: true })).toBe(false);
+    expect(isWaitingForEscrowV4SellerData(contract)).toBe(false);
   });
 });

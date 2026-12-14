@@ -18,8 +18,6 @@ import { useMeetupEvents } from "../hooks/useMeetupEvents.js";
 import { syncPMsToServer } from "../utils/pmSync.js";
 import { markSentRequestCreated } from "../hooks/useNotifications.js";
 import { fetchWithSessionCheck } from "../utils/sessionGuard.js";
-import { deriveReturnAddress } from "../utils/escrow.js";
-import { computeReturnAddressBaseIndex } from "../utils/returnAddressIndex.js";
 import {
   generateSymmetricKey, encryptForRecipients, encryptSymmetric,
   signPGPMessage, hashPaymentFields, normalizePaymentData,
@@ -27,7 +25,7 @@ import {
 import { fmtFiat, hasPrice, satsToFiatRaw, PRICE_PLACEHOLDER } from "../utils/format.js";
 import { createEncryptedTradeDetails, getOfferPrice } from "../utils/tradeDetails.js";
 import { createBuyOfferTradeDetails } from "../utils/buyOfferTradeDetails.js";
-import { getEscrowV4TradeRequestFields } from "../utils/escrowV4TradeRequest.js";
+import { ESCROW_V4_VERSION } from "../utils/escrowV4.js";
 import { getProvenPgpPublicKeys } from "../utils/pgpKeyProof.js";
 import { useSubmitMissingInstantTradeSignature } from "../hooks/useSubmitMissingInstantTradeSignature.js";
 import PeachRating from "./PeachRating.jsx";
@@ -551,25 +549,6 @@ export default function OfferDetailPopup({
     else executeRequestTrade(offer);
   }
 
-  // Trading against a buy offer (trade request or instant trade) makes us the
-  // seller, so the server needs a refund (return) address up front. Pick it
-  // exactly like sell-offer creation: the next contiguous change-chain slot of
-  // the Peach Wallet. Returns null (after showing a toast) when it can't be
-  // computed — a guessed index can strand refunds past the wallet's gap limit.
-  async function resolveSellerReturnAddress() {
-    if (!auth?.xpub) {
-      onToast("Wallet not loaded — cannot derive a return address", "error");
-      return null;
-    }
-    try {
-      const returnIdx = await computeReturnAddressBaseIndex(auth, get);
-      return deriveReturnAddress(auth.xpub, returnIdx);
-    } catch {
-      onToast("Could not determine a return address — please try again", "error");
-      return null;
-    }
-  }
-
   async function executeRequestTrade(offer) {
     if (!auth?.pgpPrivKey || !selectedPM || !popupCurrency || tradeLoading) return;
     setTradeLoading(true);
@@ -616,12 +595,6 @@ export default function OfferDetailPopup({
 
       const offerType = offer.type === "bid" ? "buyOffer" : "sellOffer";
 
-      let returnAddress = null;
-      if (offerType === "buyOffer") {
-        returnAddress = await resolveSellerReturnAddress();
-        if (!returnAddress) { setTradeLoading(false); return; }
-      }
-
       // Trade request to a sell offer: the server requires the trade terms,
       // encrypted to the seller's PGP keys and signed by us (the buyer).
       // To a buy offer, we are the seller: we write them, for both of us.
@@ -652,7 +625,7 @@ export default function OfferDetailPopup({
             counterpartyKeys,
             auth.pgpPrivKey,
           )),
-          ...(await getEscrowV4TradeRequestFields(auth, offer.id)),
+          escrowVersion: ESCROW_V4_VERSION,
         };
       } else if (offerType === "sellOffer") {
         const sellerId = offer._raw?.user?.id ?? offer._raw?.userId ?? offer.userId;
@@ -696,10 +669,9 @@ export default function OfferDetailPopup({
           paymentDataSignature,
           symmetricKeyEncrypted,
           symmetricKeySignature,
-          // Trading against a buy offer means we're the seller: escrow v4,
-          // with our escrow key, dispute secret and MuSig2 nonce
-          // (tradeDetailsFields), and the address a refund goes to.
-          ...(offerType === "buyOffer" ? { returnAddress } : {}),
+          // Trading against a buy offer means we're the seller: escrow v4.
+          // No escrow data here: once the contract starts, our phone sends
+          // our part of the escrow (key, nonce, return address)
           ...tradeDetailsFields,
         }),
       });
@@ -781,14 +753,6 @@ export default function OfferDetailPopup({
 
       const offerType = offer.type === "bid" ? "buyOffer" : "sellOffer";
 
-      let returnAddress = null;
-      let escrowV4Fields = {};
-      if (offerType === "buyOffer") {
-        returnAddress = await resolveSellerReturnAddress();
-        if (!returnAddress) return; // finally{} clears tradeLoading
-        escrowV4Fields = await getEscrowV4TradeRequestFields(auth, offer.id);
-      }
-
       const v069Base = auth.baseUrl.replace(/\/v1$/, '/v069');
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 30000);
@@ -806,9 +770,10 @@ export default function OfferDetailPopup({
           paymentDataSignature,
           symmetricKeyEncrypted,
           symmetricKeySignature,
-          // Trading against a buy offer means we're the seller: escrow v4.
-          // Instant trades carry no trade details.
-          ...(offerType === "buyOffer" ? { returnAddress, ...escrowV4Fields } : {}),
+          // Trading against a buy offer means we're the seller: escrow v4,
+          // set up from our phone once the contract starts. Instant trades
+          // carry no trade details.
+          ...(offerType === "buyOffer" ? { escrowVersion: ESCROW_V4_VERSION } : {}),
         }),
         signal: controller.signal,
       });
@@ -1264,13 +1229,10 @@ export default function OfferDetailPopup({
           )}
 
           {/* Temporary trading-conditions notice when requesting a trade on
-              someone else's offer. Copy depends on who controls the escrow:
-              the seller on sell offers, the buyer on (v2) buy offers. */}
-          {!isOwn && (
-            <TradingConditionsBanner
-              style={{marginTop:16}}
-              side={offer.type === "ask" ? "buyer" : "seller"}
-            />
+              someone else's sell offer, whose escrow is single-sig. Buy
+              offers use the MuSig2 escrow with dispute leaves, so no notice. */}
+          {!isOwn && offer.type === "ask" && (
+            <TradingConditionsBanner style={{marginTop:16}} side="buyer" />
           )}
 
         </div>

@@ -65,33 +65,15 @@ export function deriveBuyOfferPubKey(multisigXpub, buyOfferId) {
 }
 
 /**
- * Derive the seller's escrow v4 key for a trade on a Buy Offer.
- *
- * Path: m/84'/{coin}'/0'/55'/5/{buyOfferId}, as in the app's
- * getEscrowV4SellerWallet. One per Buy Offer: a Buy Offer becomes at most one
- * contract.
- *
- * @param {string} multisigXpub
- * @param {number|string} buyOfferId
- * @returns {string} Compressed public key as hex (33 bytes)
- */
-export function deriveEscrowV4SellerPubKey(multisigXpub, buyOfferId) {
-  const node = HDKey.fromExtendedKey(multisigXpub, getVersions(multisigXpub));
-  return toHex(node.deriveChild(5).deriveChild(Number(buyOfferId)).publicKey);
-}
-
-/**
- * Our own key in an escrow v4 contract: the Buy Offer key as buyer, the
- * seller escrow key as seller.
+ * Our own key in an escrow v4 contract, as buyer: the Buy Offer key. The
+ * seller's escrow key is fully hardened (m/84'/{coin}'/0'/55'/6'/{buyOfferId}'),
+ * so only the phone can derive it.
  * @param {string} multisigXpub
  * @param {{ buyOffer69Id?: number|string }} contract
- * @param {"buyer"|"seller"} role
  */
-export function deriveOwnEscrowV4PubKey(multisigXpub, contract, role) {
+export function deriveBuyerEscrowV4PubKey(multisigXpub, contract) {
   if (contract?.buyOffer69Id == null) throw new Error("MISSING_DATA");
-  return role === "buyer"
-    ? deriveBuyOfferPubKey(multisigXpub, contract.buyOffer69Id)
-    : deriveEscrowV4SellerPubKey(multisigXpub, contract.buyOffer69Id);
+  return deriveBuyOfferPubKey(multisigXpub, contract.buyOffer69Id);
 }
 
 /**

@@ -13,7 +13,7 @@
 import { deriveBuyOfferPubKey } from "./escrow.js";
 import { createEscrowSecret } from "./escrowV4.js";
 import { fetchWithSessionCheck } from "./sessionGuard.js";
-import { getPeachPgpPublicKey } from "./escrowV4TradeRequest.js";
+import { getPeachPgpPublicKey } from "./peachPgpPublicKey.js";
 import {
   isInstantTradeBuyOffer,
   submitBuyOfferInstantTradeSignature,
