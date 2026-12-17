@@ -7,15 +7,18 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import { SatsAmount } from "../../components/BitcoinAmount.jsx";
 import { useAuth } from "../../hooks/useAuth.js";
 import { useApi, clearCache } from "../../hooks/useApi.js";
-import { useCurrency } from "../../components/AppLayout.jsx";
+import { useCurrency } from "../../hooks/useCurrency.js";
 import { useMarketStats } from "../../hooks/useMarketStats.js";
 import { useUserPMs } from "../../hooks/useUserPMs.js";
 import { useMeetupEvents } from "../../hooks/useMeetupEvents.js";
 import { addPendingEscrow, removePendingEscrow, addEscrowFundedNotification, markWrongAmountShown } from "../../hooks/useNotifications.js";
 import { fetchWithSessionCheck } from "../../utils/sessionGuard.js";
-import { isApiError, hashPaymentFields, encryptForPublicKey, encryptPGPMessage, signPGPMessage } from "../../utils/pgp.js";
+import { isApiError, hashPaymentFields, normalizePaymentData, encryptForPublicKey, encryptPGPMessage, signPGPMessage } from "../../utils/pgp.js";
 import { deriveEscrowPubKey, deriveReturnAddress } from "../../utils/escrow.js";
 import { computeReturnAddressBaseIndex } from "../../utils/returnAddressIndex.js";
+import { submitInstantTradeSignature } from "../../utils/instantTradeSignature.js";
+import { BUY_OFFER_VERSION, finishBuyOfferPublishing } from "../../utils/buyOfferPublish.js";
+import { useSubmitMissingInstantTradeSignature } from "../../hooks/useSubmitMissingInstantTradeSignature.js";
 import { QRCodeSVG } from "qrcode.react";
 import { SAT, fmt, satsToFiatRaw as satsToFiat, fmtFiat as fmtEur, formatTradeId, truncateAddress, hasPrice, PRICE_PLACEHOLDER } from "../../utils/format.js";
 import { fetchSavedCustomPayoutAddress } from "../../utils/customPayoutAddressSync.js";
@@ -30,11 +33,45 @@ import {
   AddPMFlow, methodLabel, normalizeApiPaymentMethods,
 } from "../../components/AddPMFlow.jsx";
 import InfoPopup, { InfoDot } from "../../components/InfoPopup.jsx";
-import TradingConditionsBanner from "../../components/TradingConditionsUpdate.jsx";
 import { CurrencyDropdown } from "../../components/Navbars.jsx";
 import MobilePendingButton from "../../components/MobilePendingButton.jsx";
 import { syncPMsToServer } from "../../utils/pmSync.js";
 import Toast from "../../components/Toast.jsx";
+
+// POST /v069/buyOffer answers `{ ids: [...] }` instead of the offer.
+// Each request here creates a single offer, so the first id is the one.
+const createdBuyOfferId = (data) => String(data?.ids?.[0] ?? "");
+
+// A buy offer result needs another try when its creation failed ("failed") or
+// when it was created but its key or declaration didn't go through
+// ("unpublished": the offer exists, hidden from the market).
+const needsBuyRetry = (r) => r.status === "failed" || r.status === "unpublished";
+
+/**
+ * POST /v069/buyOffer, then the key and the instant trade declaration
+ * (finishBuyOfferPublishing). Throws when the offer couldn't be created.
+ */
+async function createAndPublishBuyOffer(auth, v069Base, buyBody, isInstantTrade) {
+  const r = await fetchWithSessionCheck(`${v069Base}/buyOffer`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${auth.token}`, 'Content-Type': 'application/json' },
+    body: buyBody,
+  });
+  const d = await r.json().catch(() => null);
+  if (!r.ok) throw new Error(d?.error || d?.message || `Error ${r.status}`);
+  const offerId = createdBuyOfferId(d);
+  return publishCreatedBuyOffer(auth, offerId, isInstantTrade);
+}
+
+async function publishCreatedBuyOffer(auth, offerId, isInstantTrade) {
+  const published = await finishBuyOfferPublishing(auth, {
+    id: offerId,
+    instantTradeCriteria: isInstantTrade ? {} : null,
+  });
+  return published
+    ? { status: "created", offerId, error: null }
+    : { status: "unpublished", offerId, error: "Created, but not published yet" };
+}
 
 // ─── Help-popup copy (verbatim from mobile app) ─────────────────────────────
 const INFO_COPY = {
@@ -324,6 +361,8 @@ export default function OfferCreation({ initialType="buy" }) {
   const [publishError, setPublishError] = useState(null);
   const [escrowAddress, setEscrowAddress] = useState(null);
   const [sellOfferId,   setSellOfferId]   = useState(null);
+  // instantTradeSignature from /offer/:id/details (undefined until loaded, null = not declared)
+  const [sellOfferDeclaration, setSellOfferDeclaration] = useState(undefined);
   const [fundMobileLoading, setFundMobileLoading] = useState(false);
   // Pending-action id from server. null = not yet triggered. Truthy means
   // POST succeeded; on phone we render an "Open Peach App" deep-link button.
@@ -639,6 +678,7 @@ export default function OfferCreation({ initialType="buy" }) {
           const details = await detailsRes.json();
           const maId = details?.mobileActionFundEscrowWasTriggered;
           if (typeof maId === "number") setFundMobileActionId(maId);
+          setSellOfferDeclaration(details?.instantTradeSignature);
           if (
             details?.tradeStatus === "fundingAmountDifferent" ||
             details?.funding?.status === "WRONG_FUNDING_AMOUNT"
@@ -682,6 +722,12 @@ export default function OfferCreation({ initialType="buy" }) {
     iv = setInterval(check, 10000);
     return () => { cancelled = true; clearInterval(iv); };
   }, [step, sellOfferId, auth, navigate, escrowFunded]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Fund escrow step: re-declare instant trade if the creation-time submission
+  // didn't make it (the server reports instantTradeSignature: null).
+  useSubmitMissingInstantTradeSignature(
+    step === 2 && sellOfferId ? [{ id: sellOfferId, instantTradeSignature: sellOfferDeclaration }] : [],
+  );
 
   // Invalidate trades + market caches once an offer is published. Without this,
   // the user's just-created offer would be missing on trades-dashboard and
@@ -750,7 +796,7 @@ export default function OfferCreation({ initialType="buy" }) {
   function setF(k,v){ setForm(f=>({...f,[k]:v})); }
 
   function reset(){
-    setStep(0);setDone(false);setEscrowFunded(false);setFundingStatus(null);setPublishError(null);setEscrowAddress(null);setSellOfferId(null);
+    setStep(0);setDone(false);setEscrowFunded(false);setFundingStatus(null);setPublishError(null);setEscrowAddress(null);setSellOfferId(null);setSellOfferDeclaration(undefined);
     // Preserve shared params (amount, premium, advanced options, PMs) across
     // resets so Buy↔Sell switches and post-publish resets don't lose them.
     setForm(f => { const base = initForm(f.selectedMethodIds);
@@ -870,10 +916,12 @@ export default function OfferCreation({ initialType="buy" }) {
       const methodType = (pm.methodId||"").replace(/-\d{10,}$/, "");
       if(paymentData[methodType]) continue;
       const rawDetails = pm.details || {};
-      const details = {};
+      let details = {};
       for (const [k, v] of Object.entries(rawDetails)) {
         if (!k.startsWith("_")) details[k] = v;
       }
+      // Canonical IBAN etc. — PMs saved before normalization may still have spaces.
+      details = normalizePaymentData(details);
       // Cash/meetup PMs must carry `country` in paymentData (server rejects it otherwise).
       // Older stored cash PMs may have lost it; derive from the id, e.g. cash.gr.* → "GR".
       if (methodType.startsWith("cash.") && !details.country) {
@@ -990,6 +1038,8 @@ export default function OfferCreation({ initialType="buy" }) {
                 if(!offerRes.ok) throw new Error(offerData?.error || offerData?.message || `Server error ${offerRes.status}`);
 
                 const newOfferId = offerData.offerId || offerData.id;
+                // Not awaited — never blocks escrow setup. Decided from the paymentData we sent.
+                submitInstantTradeSignature({ id: newOfferId, paymentData });
                 const pubKeyHex = deriveEscrowPubKey(auth.multisigXpub, Number(newOfferId));
 
                 const escrowRes = await post(`/offer/${newOfferId}/escrow`, {
@@ -1028,6 +1078,8 @@ export default function OfferCreation({ initialType="buy" }) {
             if(!offerRes.ok) throw new Error(offerData?.error || offerData?.message || `Server error ${offerRes.status}`);
 
             const newOfferId = offerData.offerId || offerData.id;
+            // Not awaited — never blocks escrow setup. Decided from the paymentData we sent.
+            submitInstantTradeSignature({ id: newOfferId, paymentData });
             const pubKeyHex = deriveEscrowPubKey(auth.multisigXpub, Number(newOfferId));
 
             const escrowRes = await post(`/offer/${newOfferId}/escrow`, {
@@ -1073,7 +1125,9 @@ export default function OfferCreation({ initialType="buy" }) {
         const { meansOfPayment, paymentData } = await buildPaymentPayload(buyServerPGPKey, { requireInstant: form.instantMatch });
 
         const v069Base = auth.baseUrl.replace(/\/v1$/, '/v069');
+        const isInstantTrade = !!buildInstantTradeCriteria();
         const buyBody = JSON.stringify({
+          version: BUY_OFFER_VERSION,
           amount: form.amtFixed,
           meansOfPayment,
           paymentData,
@@ -1090,15 +1144,7 @@ export default function OfferCreation({ initialType="buy" }) {
           const results = [];
           const settled = await Promise.allSettled(
             Array.from({ length: count }, () =>
-              fetchWithSessionCheck(`${v069Base}/buyOffer`, {
-                method: 'POST',
-                headers: { Authorization: `Bearer ${auth.token}`, 'Content-Type': 'application/json' },
-                body: buyBody,
-              }).then(async r => {
-                const d = await r.json().catch(() => null);
-                if (!r.ok) throw new Error(d?.error || d?.message || `Error ${r.status}`);
-                return { status: "created", offerId: String(d?.id ?? d?.offerId ?? ""), error: null };
-              })
+              createAndPublishBuyOffer(auth, v069Base, buyBody, isInstantTrade)
             )
           );
           for (const s of settled) {
@@ -1110,20 +1156,13 @@ export default function OfferCreation({ initialType="buy" }) {
           setMultiResults(results);
           const allOk = results.every(r => r.status === "created");
           if (allOk) setDone(true);
-          else setPublishError(`${results.filter(r=>r.status==="failed").length} of ${count} offers failed`);
+          else setPublishError(`${results.filter(needsBuyRetry).length} of ${count} offers failed`);
         } else {
           // ── SINGLE BUY ──
-          const res = await fetchWithSessionCheck(`${v069Base}/buyOffer`, {
-            method: 'POST',
-            headers: { Authorization: `Bearer ${auth.token}`, 'Content-Type': 'application/json' },
-            body: buyBody,
-          });
-          const data = await res.json().catch(()=>null);
-          if(!res.ok){
-            throw new Error(data?.error || data?.message || `Server error ${res.status}`);
-          }
-          setMultiResults([{ status: "created", offerId: String(data?.id ?? data?.offerId ?? ""), error: null }]);
-          setDone(true);
+          const result = await createAndPublishBuyOffer(auth, v069Base, buyBody, isInstantTrade);
+          setMultiResults([result]);
+          if (result.status === "created") setDone(true);
+          else setPublishError("Your offer was created but could not be published yet. Retry to publish it.");
         }
       }catch(err){
         console.error("[OfferCreation] Buy offer failed:", err);
@@ -1137,7 +1176,7 @@ export default function OfferCreation({ initialType="buy" }) {
   }
   async function retryFailedBuy(){
     if(!auth || !multiResults) return;
-    const failedIdxs = multiResults.map((r,i)=>r.status==="failed"?i:-1).filter(i=>i>=0);
+    const failedIdxs = multiResults.map((r,i)=>needsBuyRetry(r)?i:-1).filter(i=>i>=0);
     if(failedIdxs.length===0) return;
 
     setPublishing(true);
@@ -1159,24 +1198,21 @@ export default function OfferCreation({ initialType="buy" }) {
       return;
     }
     const v069Base = auth.baseUrl.replace(/\/v1$/, '/v069');
+    const isInstantTrade = !!buildInstantTradeCriteria();
     const buyBody = JSON.stringify({
+      version: BUY_OFFER_VERSION,
       amount: form.amtFixed, meansOfPayment, paymentData,
       premium: parseFloat(form.premium) || 0,
       ...(buildInstantTradeCriteria() ? { instantTradeCriteria: buildInstantTradeCriteria() } : {}),
       ...(form.experienceLevel ? { experienceLevelCriteria: form.experienceLevel } : {}),
     });
 
+    // an offer that exists only needs its key and declaration, never a twin
     const settled = await Promise.allSettled(
-      failedIdxs.map(() =>
-        fetchWithSessionCheck(`${v069Base}/buyOffer`, {
-          method:'POST',
-          headers:{ Authorization:`Bearer ${auth.token}`,'Content-Type':'application/json'},
-          body:buyBody,
-        }).then(async r => {
-          const d = await r.json().catch(()=>null);
-          if(!r.ok) throw new Error(d?.error||d?.message||`Error ${r.status}`);
-          return { status:"created", offerId:String(d?.id??d?.offerId??""), error:null };
-        })
+      failedIdxs.map((idx) =>
+        multiResults[idx].status === "unpublished" && multiResults[idx].offerId
+          ? publishCreatedBuyOffer(auth, multiResults[idx].offerId, isInstantTrade)
+          : createAndPublishBuyOffer(auth, v069Base, buyBody, isInstantTrade)
       )
     );
 
@@ -1197,7 +1233,7 @@ export default function OfferCreation({ initialType="buy" }) {
       return settled[fi].status==="fulfilled" ? settled[fi].value : { status:"failed", offerId:null, error:settled[fi].reason?.message||"Unknown error" };
     });
     if(updated.every(r=>r.status==="created")) { setDone(true); setPublishError(null); }
-    else setPublishError(`${updated.filter(r=>r.status==="failed").length} of ${updated.length} offers still failing`);
+    else setPublishError(`${updated.filter(needsBuyRetry).length} of ${updated.length} offers still failing`);
   }
 
   async function retryFailedSell(){
@@ -1238,6 +1274,8 @@ export default function OfferCreation({ initialType="buy" }) {
         const offerData = await offerRes.json().catch(()=>null);
         if(!offerRes.ok) throw new Error(offerData?.error||offerData?.message||`Error ${offerRes.status}`);
         const newOfferId = offerData.offerId||offerData.id;
+        // Not awaited — never blocks escrow setup. Decided from the paymentData we sent.
+        submitInstantTradeSignature({ id: newOfferId, paymentData });
         const pubKeyHex = deriveEscrowPubKey(auth.multisigXpub, Number(newOfferId));
         const escrowRes = await post(`/offer/${newOfferId}/escrow`, { publicKey:pubKeyHex, derivationPathVersion:2 });
         const escrowData = await escrowRes.json().catch(()=>null);
@@ -1273,30 +1311,21 @@ export default function OfferCreation({ initialType="buy" }) {
         justifyContent:"center",minHeight:"100vh",gap:22,padding:40,
         marginLeft: 68,
         textAlign:"center",animation:"stepFwd .4s ease both"}}>
-        <div className="success-icon">✓</div>
-        <div style={{fontSize:"1.45rem",fontWeight:800,color:"var(--success)"}}>
-          {multiResults && multiResults.length > 1
-            ? `All ${multiResults.length} offers published!`
-            : "Offer published!"}
+        <div style={{fontSize:"1.45rem",fontWeight:800,color:"var(--black)"}}>
+          Offer published
         </div>
         <p style={{fontSize:".88rem",color:"var(--black-65)",lineHeight:1.65,maxWidth:360}}>
           {multiResults && multiResults.length > 1
-            ? <>{multiResults.length} buy offers for <strong style={{color:"var(--black)"}}>{fmt(form.amtFixed)} sats</strong> each are live in the market. You'll be notified when sellers send a trade request.</>
-            : <>Your buy offer for <strong style={{color:"var(--black)"}}>{fmt(form.amtFixed)} sats</strong> is live in the market. You'll be notified when a seller sends a trade request.</>
+            ? <>Your {multiResults.length} buy offers for <strong style={{color:"var(--black)"}}>{fmt(form.amtFixed)} sats</strong> each are now visible in the market.</>
+            : <>Your buy offer for <strong style={{color:"var(--black)"}}>{fmt(form.amtFixed)} sats</strong> is now visible in the market.</>
           }
         </p>
         <div style={{display:"flex",gap:12}}>
-          <button onClick={() => {
-            const ids = (multiResults ?? [])
-              .filter(r => r.status !== "failed" && r.offerId)
-              .map(r => String(r.offerId));
-            navigate("/market", {
-              state: { highlightOfferIds: ids, highlightDirection: "buy" },
-            });
-          }} style={{padding:"10px 28px",borderRadius:999,
+          <button onClick={() => navigate("/trades", { state: { refresh: true } })}
+            style={{padding:"10px 28px",borderRadius:999,
             border:"1.5px solid var(--black-10)",background:"transparent",color:"var(--black-65)",
             cursor:"pointer",fontFamily:"var(--font)",fontSize:".88rem",fontWeight:700}}>
-            View in market
+            View my trades
           </button>
           <button onClick={reset} style={{padding:"10px 28px",borderRadius:999,
             background:"var(--grad)",color:"white",border:"none",cursor:"pointer",
@@ -1396,14 +1425,6 @@ export default function OfferCreation({ initialType="buy" }) {
               </div>
             ))}
           </div>
-
-          {/* Temporary trading-conditions notice — buy side only (the buyer is
-              the one relying on the seller-controlled escrow). */}
-          {!isSell && (
-            <div className="oc-banner-wrap" style={{marginBottom:16}}>
-              <TradingConditionsBanner/>
-            </div>
-          )}
 
           {/* ── STEP 0: CONFIGURE (single card, 3 sections) ── */}
           {step===0&&(
@@ -1840,7 +1861,7 @@ export default function OfferCreation({ initialType="buy" }) {
                 fontWeight:500,lineHeight:1.6}}>
                 {isSell
                   ? "Check everything carefully — payment method can't be changed after publishing. You'll have to fund the escrow in the next step for the offer to be published."
-                  : "Check everything carefully — payment method and amount can't be changed after publishing."}
+                  : "Check everything carefully — payment method and amount can't be changed after publishing. You'll have to confirm the offer in the Peach mobile app for it to be published."}
               </div>
               <div className="review-card">
                 {[
@@ -1963,22 +1984,22 @@ export default function OfferCreation({ initialType="buy" }) {
               )}
 
               {/* ── PARTIAL FAILURE (multi-offer) ── */}
-              {multiResults && multiResults.some(r => r.status === "failed") && (
+              {multiResults && multiResults.some(r => isSell ? r.status === "failed" : needsBuyRetry(r)) && (
                 <div style={{marginTop:16,padding:"14px 16px",borderRadius:12,
                   background:"var(--error-bg)",border:"1px solid var(--error)"}}>
                   <div style={{fontSize:".82rem",fontWeight:700,color:"var(--error)",marginBottom:8}}>
                     {multiResults.filter(r=>r.status==="created").length} of {multiResults.length} offers published
                   </div>
                   <div style={{fontSize:".72rem",color:"var(--black-65)",fontWeight:500,lineHeight:1.5,marginBottom:10}}>
-                    {multiResults.filter(r=>r.status==="failed").length} offer{multiResults.filter(r=>r.status==="failed").length>1?"s":""} failed.
-                    {multiResults.filter(r=>r.status==="failed").map((r,i)=>(
+                    {multiResults.filter(r=>isSell ? r.status==="failed" : needsBuyRetry(r)).length} offer{multiResults.filter(r=>isSell ? r.status==="failed" : needsBuyRetry(r)).length>1?"s":""} failed.
+                    {multiResults.filter(r=>isSell ? r.status==="failed" : needsBuyRetry(r)).map((r,i)=>(
                       <span key={i} style={{display:"block",color:"var(--error)",fontSize:".7rem",marginTop:2}}>
                         Offer {multiResults.indexOf(r)+1}: {r.error}
                       </span>
                     ))}
                   </div>
                   <button className="btn-retry" onClick={isSell ? retryFailedSell : retryFailedBuy} disabled={publishing}>
-                    {publishing ? "Retrying…" : `Retry ${multiResults.filter(r=>r.status==="failed").length} failed`}
+                    {publishing ? "Retrying…" : `Retry ${multiResults.filter(r=>isSell ? r.status==="failed" : needsBuyRetry(r)).length} failed`}
                   </button>
                 </div>
               )}

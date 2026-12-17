@@ -2,12 +2,14 @@
 // Extracted from peach-trades-dashboard.jsx
 // Sub-components live in ./components.jsx, popup in ./MatchesPopup.jsx
 // ─────────────────────────────────────────────────────────────────────────────
+import { finishHalfPublishedBuyOffers } from "../../utils/buyOfferPublish.js";
+import { countersignBuyOfferTradeDetails } from "../../utils/buyOfferTradeDetails.js";
 import { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
 import { SatsAmount } from "../../components/BitcoinAmount.jsx";
 import { useAuth } from "../../hooks/useAuth.js";
 import { useApi, getCached, setCache, clearCache } from "../../hooks/useApi.js";
-import { useCurrency } from "../../components/AppLayout.jsx";
+import { useCurrency } from "../../hooks/useCurrency.js";
 import { useUserPMs } from "../../hooks/useUserPMs.js";
 import { fetchWithSessionCheck } from "../../utils/sessionGuard.js";
 import MobileSigningModal from "../../components/MobileSigningModal.jsx";
@@ -23,6 +25,7 @@ import {
   encryptSymmetric,
   signPGPMessage,
   hashPaymentFields,
+  normalizePaymentData,
   decryptPGPMessage,
   verifyDetachedSignature,
   derivePublicKeyArmored,
@@ -58,6 +61,10 @@ import { normalizeOffer, normalizeContract, hasInstantTradeEnabled } from "../..
 import RequestedOfferPopup from "../../components/RequestedOfferPopup.jsx";
 import { RefreshIndicator } from "../../components/RefreshIndicator.jsx";
 import InfoPopup, { InfoDot, TradingLimitsInfoPopup } from "../../components/InfoPopup.jsx";
+import { canCreateOffers } from "../../utils/offerCreationGate.js";
+import { useSubmitMissingInstantTradeSignature } from "../../hooks/useSubmitMissingInstantTradeSignature.js";
+import { countersignEncryptedTradeDetails, InvalidTradeDetailsError } from "../../utils/tradeDetails.js";
+import { decryptSymmetricKey, getProvenPgpPublicKeys } from "../../utils/pgpKeyProof.js";
 
 // ─── CSS ──────────────────────────────────────────────────────────────────────
 const CSS = `
@@ -635,7 +642,8 @@ export default function TradesDashboard() {
 
   const { byContract: liveUnread } = useUnread();
   // AppLayout owns Topbar/SideNav state. Dashboard only needs isLoggedIn for guards.
-  const { isLoggedIn } = useAuth();
+  const { isLoggedIn, auth: authState } = useAuth();
+  const showCreateOffer = isLoggedIn && canCreateOffers(authState?.profile);
   const { allPrices, selectedCurrency, btcPrice } = useCurrency();
 
   // ── NORMALIZE HELPERS (stable across renders — only depend on auth.peachId) ──
@@ -705,6 +713,8 @@ export default function TradesDashboard() {
         v069BuyArr.forEach((o) => {
           o._direction = "buy";
         });
+        // offers whose creation was interrupted: submit their key and declaration
+        finishHalfPublishedBuyOffers(auth, v069BuyArr);
 
         // Debug: decrypt selfEncrypted PM data on own buy offers
         if (auth?.pgpPrivKey) {
@@ -1414,6 +1424,18 @@ export default function TradesDashboard() {
     detailSource?.tradeStatus,
   ]);
 
+  // Own sell offer popup (fund escrow) and matches popup (trade requests on
+  // my sell offer) both poll /offer/:id/details. If it reports no instant
+  // trade declaration yet, submit one — once per offer while mounted. The
+  // offer's paymentData is fetched from /v069/sellOffer/:id by the helper.
+  useSubmitMissingInstantTradeSignature(
+    detailSource?.direction === "sell" &&
+      offerDetails &&
+      String(offerDetails.id ?? detailSource.id) === String(detailSource.id)
+      ? [{ id: detailSource.id, instantTradeSignature: offerDetails.instantTradeSignature }]
+      : [],
+  );
+
   // Determine whether a sell offer's refund address was derived from the user's
   // own Peach Wallet xpub (first 100 indexes of the /1/ branch) or from an
   // externally-provided "custom wallet" address. Custom wallets carry the
@@ -2086,25 +2108,51 @@ export default function TradesDashboard() {
         "country",
         "anonymous",
       ]);
-      const cleanData = {};
+      let cleanData = {};
       if (pmData) {
         for (const [k, v] of Object.entries(pmData)) {
           if (!STRUCTURAL.has(k) && typeof v !== "object") cleanData[k] = v;
         }
       }
+      // Canonical IBAN etc. — PMs saved before normalization may still have spaces.
+      cleanData = normalizePaymentData(cleanData);
 
       // ── Two different acceptance flows ──
       if (match._raw?.isTradeRequest) {
         // ═══ v069 trade request acceptance ═══
         // Counterparty already sent their symmetricKeyEncrypted (encrypted to our PGP key).
         // We decrypt it, then encrypt our PM data with it.
+        const userId = match._raw.tradeRequestUserId;
+
+        // the requester's proven keys: they vouch for the symmetric key and,
+        // on sell offers, for the trade details we countersign
+        let requesterKeys = match._raw.requesterPgpPublicKeys ?? [];
+        if (requesterKeys.length === 0) {
+          const userRes = await get(`/user/${userId}`);
+          const requester = userRes.ok ? await userRes.json().catch(() => null) : null;
+          requesterKeys = getProvenPgpPublicKeys({
+            userId,
+            pgpPublicKeys: requester?.pgpPublicKeys,
+          });
+        }
+
         let symmetricKey = null;
         if (auth?.pgpPrivKey && match._raw?.symmetricKeyEncrypted) {
-          const raw = await decryptPGPMessage(
-            match._raw.symmetricKeyEncrypted,
-            auth.pgpPrivKey,
-          );
-          symmetricKey = raw ? raw.trim() : null;
+          // only a key the requester signed may carry our payment data
+          symmetricKey = await decryptSymmetricKey({
+            symmetricKeyEncrypted: match._raw.symmetricKeyEncrypted,
+            symmetricKeySignature: match._raw.symmetricKeySignature,
+            pgpPublicKeys: requesterKeys,
+            privKey: auth.pgpPrivKey,
+          });
+          if (!symmetricKey) {
+            console.error("[Accept] refusing an unsigned or undecryptable symmetric key", userId);
+            setMatchConfirm(null);
+            setMatchError(
+              "The encryption key of this trade request could not be verified, so it can't be accepted. Please reject it or ask the counterparty to send a new one.",
+            );
+            return;
+          }
         }
 
         let paymentDataEncrypted = null;
@@ -2115,8 +2163,74 @@ export default function TradesDashboard() {
           paymentDataSignature = await signPGPMessage(pmJson, auth.pgpPrivKey);
         }
 
-        const userId = match._raw.tradeRequestUserId;
         const offerType = trade.direction === "buy" ? "buyOffer" : "sellOffer";
+
+        // Buy offers: countersign the seller's trade details, only after
+        // checking they're authentic and describe this exact trade. Instant
+        // trades never reach this screen, so a request always carries them.
+        let encryptedTradeDetailsBuyerSignature;
+        if (offerType === "buyOffer") {
+          try {
+            encryptedTradeDetailsBuyerSignature =
+              await countersignBuyOfferTradeDetails({
+                encryptedTradeDetails: match._raw.encryptedTradeDetails,
+                encryptedTradeDetailsSellerSignature:
+                  match._raw.encryptedTradeDetailsSellerSignature,
+                sellerPgpPublicKeys: requesterKeys,
+                expected: {
+                  buyer: auth.peachId,
+                  seller: userId,
+                  offerId: trade.id,
+                  amount: trade.amount,
+                  paymentMethod: match._raw.selectedPaymentMethod,
+                  currency: match._raw.selectedCurrency,
+                },
+                buyerPrivKey: auth.pgpPrivKey,
+              });
+          } catch (e) {
+            if (!(e instanceof InvalidTradeDetailsError)) throw e;
+            console.error("[Accept] refusing to countersign buy offer trade details", userId, e.message);
+            setMatchConfirm(null);
+            setMatchError(
+              "The details of this trade request could not be verified, so it can't be accepted. Please reject it or ask the seller to send a new one.",
+            );
+            return;
+          }
+        }
+
+        // Sell offers: countersign the buyer's trade details, only after
+        // checking they're authentic and describe this exact trade.
+        let encryptedTradeDetailsSellerSignature;
+        if (offerType === "sellOffer") {
+          const buyerKeys = requesterKeys;
+          try {
+            encryptedTradeDetailsSellerSignature =
+              await countersignEncryptedTradeDetails({
+                encryptedTradeDetails: match._raw.encryptedTradeDetails,
+                encryptedTradeDetailsBuyerSignature:
+                  match._raw.encryptedTradeDetailsBuyerSignature,
+                buyerPgpPublicKeys: buyerKeys,
+                expected: {
+                  seller: auth.peachId,
+                  buyer: userId,
+                  offerId: trade.id,
+                  amount: trade.amount,
+                  paymentMethod: match._raw.selectedPaymentMethod,
+                  currency: match._raw.selectedCurrency,
+                },
+                sellerPrivKey: auth.pgpPrivKey,
+              });
+          } catch (e) {
+            if (!(e instanceof InvalidTradeDetailsError)) throw e;
+            console.error("[Accept] refusing to countersign trade details", userId, e.message);
+            setMatchConfirm(null);
+            setMatchError(
+              "The details of this trade request could not be verified, so it can't be accepted. Please reject it or ask the buyer to send a new one.",
+            );
+            return;
+          }
+        }
+
         const v069Base = auth.baseUrl.replace(/\/v1$/, "/v069");
         const acceptUrl = `${v069Base}/${offerType}/${trade.id}/tradeRequestReceived/${userId}/accept`;
 
@@ -2126,7 +2240,16 @@ export default function TradesDashboard() {
             "Content-Type": "application/json",
             Authorization: `Bearer ${auth.token}`,
           },
-          body: JSON.stringify({ paymentDataEncrypted, paymentDataSignature }),
+          body: JSON.stringify({
+            paymentDataEncrypted,
+            paymentDataSignature,
+            ...(encryptedTradeDetailsSellerSignature
+              ? { encryptedTradeDetailsSellerSignature }
+              : {}),
+            ...(encryptedTradeDetailsBuyerSignature
+              ? { encryptedTradeDetailsBuyerSignature }
+              : {}),
+          }),
         });
 
         if (res.ok) {
@@ -2157,9 +2280,10 @@ export default function TradesDashboard() {
 
         if (auth?.pgpPrivKey) {
           const symmetricKey = generateSymmetricKey();
-          const counterpartyKeys = (match._raw?.pgpPublicKeys ?? [])
-            .map((k) => (typeof k === "string" ? k : k?.publicKey))
-            .filter(Boolean);
+          // already filtered to proven keys by transformMatch
+          const counterpartyKeys = (match._raw?.pgpPublicKeys ?? []).filter(
+            (k) => typeof k === "string" && k,
+          );
           const keyResult = await encryptForRecipients(
             symmetricKey,
             counterpartyKeys,
@@ -2422,13 +2546,15 @@ export default function TradesDashboard() {
               </span>
             </div>
           )}
-          <button
-            className="btn-cta"
-            onClick={() => navigate("/offer/new")}
-            style={{ flexShrink: 0 }}
-          >
-            + Create Offer
-          </button>
+          {showCreateOffer && (
+            <button
+              className="btn-cta"
+              onClick={() => navigate("/offer/new")}
+              style={{ flexShrink: 0 }}
+            >
+              + Create Offer
+            </button>
+          )}
         </div>
 
         {/* ── PENDING OFFERS ── */}

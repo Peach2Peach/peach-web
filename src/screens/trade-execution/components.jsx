@@ -251,113 +251,6 @@ const IconChevronUp = () => (
   </svg>
 );
 
-// ─── BUYER: BATCH TRANSACTION (read-only batching mirror) ────────────────────
-// Read-only status display that mirrors the user's batching setting from
-// Settings. Shows a muted On/Off pill and an inline "edit in settings" link
-// that jumps to the Transaction Batching section of Settings.
-export function BuyerGroupHugDisplay() {
-  const navigate = useNavigate();
-  const profile =
-    (typeof window !== "undefined" && window.__PEACH_AUTH__?.profile) || null;
-  const isOn = !!profile?.isBatchingEnabled;
-  const [showInfo, setShowInfo] = useState(false);
-
-  return (
-    <>
-      {showInfo && (
-        <InfoPopup
-          title="How transaction batching works"
-          onClose={() => setShowInfo(false)}
-        >
-          <p className="ip-text">
-            Transaction batching, or Group Hug, means your payout will be
-            batched with other transactions, which allows to reduce transaction
-            fees.
-          </p>
-          <p className="ip-text">
-            Currently there is only one GH per day, which means your payout
-            might take a little longer (up to 24h).
-          </p>
-          <p className="ip-text">You can change this on the Settings page.</p>
-        </InfoPopup>
-      )}
-      <div
-        style={{
-          background: "var(--surface)",
-          border: "1px solid var(--black-10)",
-          borderRadius: 12,
-          padding: "12px 14px",
-          marginBottom: 12,
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 12,
-        }}
-      >
-        <div
-          style={{ display: "flex", alignItems: "center", gap: 4, minWidth: 0 }}
-        >
-          <span
-            style={{
-              fontSize: ".88rem",
-              fontWeight: 700,
-              color: "var(--black)",
-            }}
-          >
-            Batch transaction
-          </span>
-          <InfoDot
-            ariaLabel="About transaction batching"
-            onClick={() => setShowInfo(true)}
-          />
-        </div>
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 8,
-            flexShrink: 0,
-          }}
-        >
-          <span
-            style={{
-              padding: "2px 10px",
-              borderRadius: 999,
-              fontSize: ".72rem",
-              fontWeight: 700,
-              textTransform: "uppercase",
-              opacity: 0.7,
-              background: isOn ? "rgba(245,101,34,.18)" : "var(--black-10)",
-              color: isOn ? "var(--primary)" : "var(--black-65)",
-            }}
-          >
-            {isOn ? "On" : "Off"}
-          </span>
-          <span style={{ color: "var(--black-25)", fontWeight: 700 }}>·</span>
-          <button
-            type="button"
-            onClick={() =>
-              navigate("/settings", { state: { openSection: "tx-batching" } })
-            }
-            style={{
-              border: "none",
-              background: "transparent",
-              padding: 0,
-              color: "var(--primary)",
-              fontFamily: "inherit",
-              fontWeight: 600,
-              fontSize: ".8rem",
-              cursor: "pointer",
-            }}
-          >
-            edit in settings ›
-          </button>
-        </div>
-      </div>
-    </>
-  );
-}
-
 // ─── BUYER: PAYOUT ADDRESS DROPDOWN ──────────────────────────────────────────
 // Replaces the previous toggle. Shows "Receive bitcoin to:" with a dropdown
 // to pick between the Peach wallet and the user's saved custom payout address.
@@ -641,6 +534,7 @@ export function HorizontalStepper({
     confirmPaymentRequired: 3,
     releaseEscrow: 3,
     payoutPending: 3,
+    claimEscrowRequired: 3,
     rateUser: 3,
     tradeCompleted: 3,
     // Dispute / cancellation — abort states, unchanged from prior behavior
@@ -652,6 +546,7 @@ export function HorizontalStepper({
     refundAddressRequired: 2,
     refundOrReviveRequired: 2,
     refundTxSignatureRequired: 2,
+    waitingForBuyerRefund: 2,
   };
   const isDispute =
     status === "dispute" || status === "disputeWithoutEscrowFunded";
@@ -792,7 +687,11 @@ const MONO_FIELDS = new Set([
   "receiveAddressEthereum",
 ]);
 
-export function PaymentDetailsCard({ details, compact = false }) {
+export function PaymentDetailsCard({
+  details,
+  compact = false,
+  masked = false,
+}) {
   const [copied, setCopied] = useState(null);
 
   function copy(val, key) {
@@ -889,29 +788,31 @@ export function PaymentDetailsCard({ details, compact = false }) {
                 fontSize: ".85rem",
                 fontWeight: 600,
                 color: "var(--black)",
-                fontFamily: r.mono ? "monospace" : "inherit",
+                fontFamily: r.mono && !masked ? "monospace" : "inherit",
                 wordBreak: "break-all",
               }}
             >
-              {r.value}
+              {masked ? "*****" : r.value}
             </div>
           </div>
-          <button
-            style={{
-              border: "none",
-              background: "transparent",
-              cursor: "pointer",
-              color: copied === r.fid ? "var(--success)" : "var(--black-65)",
-              padding: 4,
-              borderRadius: 6,
-              transition: "color .2s",
-              flexShrink: 0,
-            }}
-            onClick={() => copy(r.value, r.fid)}
-            title="Copy"
-          >
-            {copied === r.fid ? <IconCheck /> : <IconCopy />}
-          </button>
+          {!masked && (
+            <button
+              style={{
+                border: "none",
+                background: "transparent",
+                cursor: "pointer",
+                color: copied === r.fid ? "var(--success)" : "var(--black-65)",
+                padding: 4,
+                borderRadius: 6,
+                transition: "color .2s",
+                flexShrink: 0,
+              }}
+              onClick={() => copy(r.value, r.fid)}
+              title="Copy"
+            >
+              {copied === r.fid ? <IconCheck /> : <IconCopy />}
+            </button>
+          )}
         </div>
       ))}
     </div>
@@ -1786,6 +1687,157 @@ function TradingRulesCard({ disputeOpen, disabled, onOpenDispute }) {
             pressing the top right icon on this screen
           </p>
         </div>
+      )}
+    </div>
+  );
+}
+
+// ─── ESCROW VERIFICATION CARD (Seller) ───────────────────────────────────────
+// Shown instead of the funding card while the escrow is being checked, or when
+// it failed the check: no address and no QR to fund. The seller can retry (a
+// network error also lands here) or cancel the trade.
+export function EscrowVerificationCard({ status, error, onRetry, onCancelTrade }) {
+  const [showCancelConfirm, setShowCancelConfirm] = useState(false);
+  const buttonStyle = {
+    width: "100%",
+    padding: "10px 14px",
+    borderRadius: 999,
+    border: "1px solid var(--black-10)",
+    background: "var(--surface-2)",
+    color: "var(--black-65)",
+    fontFamily: "Baloo 2, cursive",
+    fontSize: ".82rem",
+    fontWeight: 700,
+    cursor: "pointer",
+  };
+
+  if (status !== "failed") {
+    return (
+      <div style={{ padding: "20px 0", textAlign: "center", fontSize: ".82rem", color: "var(--black-65)" }}>
+        Verifying the escrow address…
+      </div>
+    );
+  }
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+      <div
+        style={{
+          display: "flex",
+          alignItems: "flex-start",
+          gap: 8,
+          background: "var(--error-bg)",
+          border: "1px solid rgba(223,50,31,.2)",
+          borderRadius: 8,
+          padding: "10px 12px",
+          fontSize: ".82rem",
+          color: "var(--error)",
+          fontWeight: 600,
+          lineHeight: 1.5,
+        }}
+      >
+        <IconAlert />
+        <span>{error}</span>
+      </div>
+      <button onClick={onRetry} style={buttonStyle}>
+        Try again
+      </button>
+      {onCancelTrade && (
+        <button onClick={() => setShowCancelConfirm(true)} style={buttonStyle}>
+          Cancel trade
+        </button>
+      )}
+      {showCancelConfirm && (
+        <ConfirmModal
+          title="Cancel trade?"
+          body="Are you sure? Canceling now, after accepting the trade, will negatively impact your reputation."
+          confirmLabel="Yes, cancel"
+          cancelLabel="Keep trade"
+          onConfirm={() => {
+            setShowCancelConfirm(false);
+            onCancelTrade();
+          }}
+          onCancel={() => setShowCancelConfirm(false)}
+        />
+      )}
+    </div>
+  );
+}
+
+// ─── ESCROW V4 SETUP CARD (Seller) ──────────────────────────────────────────
+// Escrow v4: the contract starts without the seller's part of the escrow. Only
+// the phone makes it (the escrow key is fully hardened, the MuSig2 nonce never
+// leaves the phone), so the web asks the phone to send it, like the other
+// mobile actions. The funding card replaces this one once the escrow exists.
+export function EscrowV4SetupCard({ actionId, loading, error, onRequest, onCancelTrade }) {
+  const [showCancelConfirm, setShowCancelConfirm] = useState(false);
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+      <div style={{ fontSize: ".82rem", color: "var(--black-65)", lineHeight: 1.5 }}>
+        Your trade has started. Set up the escrow from your Peach mobile app:
+        your escrow keys are created and kept on your phone. The escrow address
+        to fund appears here once it is done.
+      </div>
+      {actionId ? (
+        <MobilePendingButton
+          label="Request sent — check your phone"
+          type="sellerSubmitEscrowV4Info"
+          actionId={actionId}
+        />
+      ) : (
+        <button
+          onClick={onRequest}
+          disabled={loading}
+          style={{
+            width: "100%",
+            padding: "10px 14px",
+            borderRadius: 999,
+            border: "none",
+            background: "var(--grad)",
+            color: "white",
+            fontFamily: "Baloo 2, cursive",
+            fontSize: ".82rem",
+            fontWeight: 800,
+            cursor: loading ? "default" : "pointer",
+            opacity: loading ? 0.6 : 1,
+          }}
+        >
+          {loading ? "Sending request…" : "Set up escrow in mobile app"}
+        </button>
+      )}
+      {error && (
+        <div style={{ color: "var(--error)", fontSize: ".74rem", fontWeight: 600 }}>
+          {error}
+        </div>
+      )}
+      {onCancelTrade && (
+        <button
+          onClick={() => setShowCancelConfirm(true)}
+          style={{
+            background: "none",
+            border: "none",
+            color: "var(--black-50)",
+            fontSize: ".74rem",
+            fontWeight: 600,
+            cursor: "pointer",
+            textDecoration: "underline",
+          }}
+        >
+          Cancel trade
+        </button>
+      )}
+      {showCancelConfirm && (
+        <ConfirmModal
+          title="Cancel trade?"
+          body="Are you sure? Canceling now, after accepting the trade, will negatively impact your reputation."
+          confirmLabel="Yes, cancel"
+          cancelLabel="Keep trade"
+          onConfirm={() => {
+            setShowCancelConfirm(false);
+            onCancelTrade();
+          }}
+          onCancel={() => setShowCancelConfirm(false)}
+        />
       )}
     </div>
   );
@@ -3055,6 +3107,7 @@ export function ActionPanel({
   onPendingClick = null,
   paymentSliderKey = 0,
   refundSliderKey = 0,
+  claimSliderKey = 0,
 }) {
   const { tradeStatus: status, role } = scenario;
   const [showConfirm, setShowConfirm] = useState(false);
@@ -3378,6 +3431,27 @@ export function ActionPanel({
               </>
             )}
 
+            {/* claimEscrowRequired — escrow v4, the buyer won the dispute and
+            takes the coins through the buyer leaf, signed on the phone */}
+            {status === "claimEscrowRequired" && role === "buyer" && (
+              <>
+                {pendingTask === "claimEscrow" ? (
+                  <PendingBtn
+                    label="Confirm in mobile app"
+                    type="claimEscrow"
+                    actionId={scenario.contract?.mobileActionClaimEscrowWasTriggered}
+                  />
+                ) : (
+                  <SlideToConfirm
+                    key={claimSliderKey}
+                    label="Receive the bitcoin"
+                    onConfirm={() => onAction("claim_escrow")}
+                    requiresMobileConfirm
+                  />
+                )}
+              </>
+            )}
+
             {/* Payment too late — buyer POV: status card now rendered above the
             counterparty card in index.jsx (status, not action). */}
 
@@ -3666,98 +3740,9 @@ export function TradeCompleteModal({
   );
 }
 
-// ─── BATCH INFO MODAL ─────────────────────────────────────────────────────────
-// Shown to the buyer at the payoutPending stage when the contract carries
-// `batchInfo` from /v1/contract/:id — i.e. the payout is queued in a GroupHug
-// batch rather than sent individually. Mirrors the mobile "PendingPayoutInfo"
-// card but adds richer detail (participant count, address, accelerator link).
-export function BatchInfoModal({
-  open,
-  onClose,
-  batchInfo,
-  payoutAddress,
-  onAccelerate,
-}) {
-  const [copied, setCopied] = useState(false);
-
-  if (!open) return null;
-
-  const completed = !!batchInfo?.completed;
-  const txId = batchInfo?.txId ?? null;
-
-  const truncAddr = payoutAddress
-    ? `${payoutAddress.slice(0, 10)}…${payoutAddress.slice(-6)}`
-    : null;
-  const truncTx = txId ? `${txId.slice(0, 8)}…${txId.slice(-6)}` : null;
-
-  function copyAddr() {
-    if (!payoutAddress) return;
-    navigator.clipboard?.writeText(payoutAddress).catch(() => {});
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1500);
-  }
-
-  return (
-    <div className="tc-modal-backdrop" onClick={onClose}>
-      <div className="bi-modal-card" onClick={(e) => e.stopPropagation()}>
-        <button
-          type="button"
-          className="tc-close"
-          onClick={onClose}
-          aria-label="Close"
-        >
-          ✕
-        </button>
-
-        {completed && txId ? (
-          <>
-            <div className="bi-headline">Batch broadcast</div>
-            <div className="bi-sub">
-              Your payout has been broadcast to the Bitcoin network.
-            </div>
-            <div className="bi-row">
-              <div className="bi-row-label">Transaction</div>
-              <div className="bi-row-value bi-mono">{truncTx}</div>
-            </div>
-          </>
-        ) : (
-          <>
-            <div className="bi-headline">Save up to 23% in network fees</div>
-            <div className="bi-sub">
-              Your transaction will be grouped in our batching system.
-            </div>
-
-            {truncAddr && (
-              <div className="bi-row">
-                <div className="bi-row-label">Will be sent to</div>
-                <button
-                  type="button"
-                  className="bi-addr"
-                  onClick={copyAddr}
-                  title="Copy address"
-                >
-                  <span className="bi-mono">{truncAddr}</span>
-                  <span className="bi-copy">{copied ? "✓" : "⧉"}</span>
-                </button>
-              </div>
-            )}
-
-            {typeof onAccelerate === "function" && (
-              <button type="button" className="bi-accel" onClick={onAccelerate}>
-                Accelerate payout in settings
-              </button>
-            )}
-          </>
-        )}
-      </div>
-    </div>
-  );
-}
-
 // ─── TRADE BREAKDOWN POPUP ────────────────────────────────────────────────────
-// Shown to the buyer after escrow release. Reuses the BatchInfoModal visual
-// vocabulary (.bi-modal-card, .bi-row*, .tc-close) so it matches the sibling
-// popup in this screen. Parses the broadcast release transaction client-side
+// Shown to the buyer after escrow release. Styled with the .bi-modal-card /
+// .bi-row* / .tc-close classes from the trade-execution CSS. Parses the broadcast release transaction client-side
 // to derive Peach fee, network fee, and the actual amount received; falls
 // back to fetching the raw tx hex via Esplora when the contract response
 // doesn't carry `releaseTransaction` yet.

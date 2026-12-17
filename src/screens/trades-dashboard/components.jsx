@@ -91,6 +91,7 @@ export const PILL_CONFIG = {
   hasMatchesAvailable: { bg:"var(--primary)",    color:"white",              label:"View requests",         passive:false },
   acceptTradeRequest:  { bg:"var(--primary)",    color:"white",              label:"Accept trade request",  passive:false },
   offerHiddenWithMatchesAvailable: { bg:"var(--primary)", color:"white",    label:"View requests",         passive:false },
+  awaitingMobileConfirmation: { bg:"var(--primary)", color:"white",         label:"Waiting for confirmation on mobile app", passive:false },
   // Sent trade request (synthetic — user performed a trade request on a counterparty's offer)
   tradeRequestSent:  { bg:"var(--primary-bg)", color:"var(--primary-dark)", label:"Request sent",         passive:true  },
   // Escrow stage
@@ -106,6 +107,7 @@ export const PILL_CONFIG = {
   paymentTooLate:      { bg:"var(--warning-soft)",        color:"var(--warning)", label:"Not paid in time", passive:false },
   // Post-trade
   payoutPending:       { bg:"var(--primary-bg)", color:"var(--primary-dark)", label:"Payout pending",       passive:true  },
+  claimEscrowRequired: { bg:"var(--primary)",    color:"white", label:"Receive bitcoin",   passive:false },
   rateUser:            { bg:"var(--primary)",    color:"white", label:"Rate counterparty", passive:false },
   tradeCompleted:      { bg:"var(--success-bg)", color:"var(--success)", label:"Completed",               passive:true  },
   // Dispute / cancel
@@ -122,6 +124,7 @@ export const PILL_CONFIG = {
   refundAddressRequired:     { bg:"var(--primary)", color:"white", label:"Refund address needed", passive:false },
   refundOrReviveRequired:    { bg:"var(--primary)", color:"white", label:"Refund or re-publish",      passive:false },
   refundTxSignatureRequired: { bg:"var(--primary)", color:"white", label:"Sign refund",           passive:false },
+  waitingForBuyerRefund:     { bg:"var(--primary-bg)", color:"var(--primary-dark)", label:"Waiting for buyer refund", passive:true },
 };
 
 // Direction-aware label overrides (buyer vs seller see different labels)

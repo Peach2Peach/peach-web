@@ -14,6 +14,7 @@ import PeachRating from "../../components/PeachRating.jsx";
 import { toPeaches } from "../../utils/format.js";
 import { STATUS_CONFIG } from "../../data/statusConfig.js";
 import { methodDisplayName } from "../../data/paymentMethodMeta.js";
+import { getProvenPgpPublicKeys } from "../../utils/pgpKeyProof.js";
 import {
   decryptPGPMessage,
   decryptSymmetric,
@@ -137,7 +138,8 @@ export function transformMatch(apiMatch) {
       symmetricKeyEncrypted: apiMatch.symmetricKeyEncrypted,
       symmetricKeySignature: apiMatch.symmetricKeySignature,
       instantTrade: apiMatch.instantTrade,
-      pgpPublicKeys: u.pgpPublicKeys,
+      // only keys the counterparty proved they own: we encrypt to these
+      pgpPublicKeys: getProvenPgpPublicKeys({ userId: u.id, pgpPublicKeys: u.pgpPublicKeys }),
     },
   };
 }
@@ -193,6 +195,18 @@ export function transformTradeRequest(tr, offer, userProfile) {
       // Backend may echo it under either field name, so keep both.
       paymentDataHashed: tr.paymentDataHashed,
       paymentData: tr.paymentData,
+      // Sell offers: the buyer's trade details (encrypted to us) and their
+      // signature, countersigned by us on accept.
+      encryptedTradeDetails: tr.encryptedTradeDetails,
+      encryptedTradeDetailsBuyerSignature: tr.encryptedTradeDetailsBuyerSignature,
+      // Buy offers: the seller wrote them, we (the buyer) countersign on accept.
+      encryptedTradeDetailsSellerSignature: tr.encryptedTradeDetailsSellerSignature,
+      // only keys the requester proved they own: they vouch for the
+      // trade details signature we countersign
+      requesterPgpPublicKeys: getProvenPgpPublicKeys({
+        userId: tr.userId,
+        pgpPublicKeys: u.pgpPublicKeys,
+      }),
       isTradeRequest: true, // flag to use v069 accept endpoint
       tradeRequestUserId: peachId,
     },

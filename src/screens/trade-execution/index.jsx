@@ -3,7 +3,7 @@ import { useNavigate, useParams } from "react-router-dom";
 import { SatsAmount } from "../../components/BitcoinAmount.jsx";
 import { useAuth } from "../../hooks/useAuth.js";
 import { useApi } from "../../hooks/useApi.js";
-import { useCurrency } from "../../components/AppLayout.jsx";
+import { useCurrency } from "../../hooks/useCurrency.js";
 import MobileSigningModal, {
   hasPendingTask,
   savePendingTask,
@@ -42,22 +42,82 @@ import {
   CollapsibleAddressSection,
   CollapsibleSection,
   EscrowFundingCard,
+  EscrowVerificationCard,
+  EscrowV4SetupCard,
   FundingDeadlinePill,
   WrongAmountFundedCard,
   ActionPanel,
   RatingPanel,
   TradeCompleteModal,
-  BatchInfoModal,
   TradeBreakdownPopup,
   ChatPanel,
   DisputeFlow,
-  BuyerGroupHugDisplay,
   BuyerPayoutAddressSelect,
   SuccessBanner,
   ActionBanner,
   IconClock,
   DisputeBanner,
 } from "./components.jsx";
+import { declareInstantTradeIfMissing } from "../../utils/instantTradeSignature.js";
+import {
+  declareOldOfferId,
+  getOwnPgpPublicKeys,
+  isValidOldOfferIdDeclaration,
+} from "../../utils/oldOfferIdSignature.js";
+import {
+  getSellOfferIdFromContract,
+  verifyContractTradeDetails,
+} from "../../utils/tradeDetails.js";
+import {
+  decryptSymmetricKey,
+  getUserProvenPgpPublicKeys,
+  isPeachUserId,
+  isSignedByUser,
+} from "../../utils/pgpKeyProof.js";
+import {
+  isBuyOfferContract,
+  verifyBuyOfferContractTradeDetails,
+} from "../../utils/buyOfferTradeDetails.js";
+import { deriveBuyerEscrowV4PubKey } from "../../utils/escrow.js";
+import { isEscrowV4, verifyEscrowV4 } from "../../utils/escrowV4.js";
+
+// same copy as mobile's i18n error strings
+const TRADE_VERIFICATION_ERRORS = {
+  INVALID_CONTRACT_TRADE_DETAILS:
+    "The trade details of this contract could not be verified against the buyer. Do not release the bitcoin and please contact support.",
+  INVALID_INSTANT_TRADE_DECLARATION:
+    "The instant trade declaration of your offer could not be verified. Do not release the bitcoin and please contact support.",
+  INVALID_OLD_OFFER_ID:
+    "The original offer of this republished offer could not be verified. Nothing was signed. Please contact support.",
+  INVALID_BUY_OFFER_INSTANT_TRADE_DECLARATION:
+    "The instant trade declaration of this Buy Offer could not be verified. Do not send the payment or release the bitcoin, and please contact support.",
+  INVALID_CONTRACT_TRADE_DETAILS_FOR_BUYER:
+    "The trade details of this contract could not be verified against the seller. Do not send the payment and please contact support.",
+  ESCROW_ADDRESS_MISMATCH:
+    "The escrow address of this trade could not be verified against your own keys. Do not send any funds or payment. Please contact support.",
+  ESCROW_KEY_MISMATCH:
+    "The escrow address of this trade could not be verified against your own keys. Do not send any funds or payment. Please contact support.",
+  INVALID_ESCROW_V4:
+    "The escrow address of this trade could not be verified against your own keys. Do not send any funds or payment. Please contact support.",
+  INVALID_SELLER_DATA_SIGNATURE:
+    "The escrow data of this trade is not the one the seller signed. Do not send any funds or payment. Please contact support.",
+  ESCROW_NOT_CREATED:
+    "The seller hasn't set up the escrow of this trade yet.",
+};
+
+// the seller's checks before funding: same codes, but the copy is about
+// funding (mobile's INVALID_CONTRACT_TRADE_DETAILS_BEFORE_FUNDING)
+const FUNDING_VERIFICATION_ERRORS = {
+  ...TRADE_VERIFICATION_ERRORS,
+  INVALID_CONTRACT_TRADE_DETAILS:
+    "The trade details of this contract could not be verified against the buyer. Do not fund the escrow and please contact support.",
+};
+
+/** escrow v4: MuSig2 escrow of a Buy Offer contract, with two dispute leaves */
+const ESCROW_V4_VERSION = 4;
+
+/** escrowVersion 3: buyer-only escrow of a Buy Offer contract, the seller signs nothing */
+const BUYER_ONLY_ESCROW_VERSION = 3;
 
 // ─── CSS ──────────────────────────────────────────────────────────────────────
 const CSS = `
@@ -257,11 +317,6 @@ const CSS = `
     animation:payoutCelebIn .35s cubic-bezier(.34,1.56,.64,1),
               payoutCelebOut .4s ease 2s forwards;
   }
-  .payout-batching-link{
-    background:none;border:none;padding:0;font:inherit;
-    color:var(--primary-dark);text-decoration:underline;cursor:pointer;
-  }
-  .payout-batching-link:hover{opacity:.8}
   /* The SuccessBanner already provides marginBottom: 12 inline — drop it
      inside the modal so the card sits flush in the center. */
   .payout-celeb-card > div{margin-bottom:0!important}
@@ -322,8 +377,8 @@ const CSS = `
   .tc-checkmark{font-size:2.6rem;color:var(--success);font-weight:800;margin-bottom:6px}
 
   /* ── Trade breakdown popup ── */
-  /* Card shell + rows reuse the BatchInfoModal vocabulary (.bi-modal-card,
-     .bi-row*). Only the few popup-specific bits live here. */
+  /* Card shell + rows use the shared .bi-modal-card / .bi-row* classes
+     below. Only the few popup-specific bits live here. */
   .tb-headline{
     font-size:1.1rem;font-weight:800;color:var(--black);
     margin-bottom:6px;
@@ -347,7 +402,7 @@ const CSS = `
   }
   .tb-link-inline:hover{opacity:.85}
 
-  /* ── Batch info (GroupHug) modal ── */
+  /* ── Modal card + rows (used by the trade breakdown popup) ── */
   .bi-modal-card{
     position:relative;background:var(--surface);
     border:1.5px solid var(--black-10);
@@ -356,29 +411,12 @@ const CSS = `
     box-shadow:0 24px 70px rgba(0,0,0,.28);
     animation:modalIn .22s ease;
   }
-  .bi-headline{font-size:1.1rem;font-weight:800;color:var(--success);margin-bottom:6px}
-  .bi-sub{font-size:.85rem;color:var(--black-65);line-height:1.5;margin-bottom:18px}
   .bi-row{
     display:flex;justify-content:space-between;align-items:center;gap:10px;
     padding:10px 0;border-top:1px solid var(--black-10);
   }
   .bi-row-label{font-size:.78rem;color:var(--black-65);font-weight:600}
   .bi-row-value{font-size:.82rem;color:var(--black);font-weight:600}
-  .bi-mono{font-family:monospace}
-  .bi-addr{
-    background:none;border:none;cursor:pointer;color:var(--black);
-    display:inline-flex;align-items:center;gap:6px;padding:0;font:inherit;font-weight:600;
-  }
-  .bi-addr:hover{opacity:.75}
-  .bi-copy{color:var(--primary-dark);font-size:.95rem}
-  .bi-accel{
-    display:block;margin-top:14px;width:100%;
-    background:none;border:1.5px solid var(--primary);
-    color:var(--primary-dark);
-    border-radius:999px;padding:9px 14px;
-    font:inherit;font-weight:700;font-size:.82rem;cursor:pointer;
-  }
-  .bi-accel:hover{background:var(--primary-mild)}
 
   /* ── Chat ── */
   .chat-panel{display:flex;flex-direction:column;flex:1;overflow:hidden}
@@ -565,9 +603,21 @@ export default function TradeExecution() {
   const paymentMadeRequestedRef = useRef(false);
   const [fundEscrowLoading, setFundEscrowLoading] = useState(false);
   const [fundEscrowError, setFundEscrowError] = useState(null);
+  // seller, funding stage: the escrow address that passed the checks the app
+  // runs before showing it (escrow rebuilt from our own key, trade details).
+  // The funding card is shown only for that exact address
+  const [fundingCheck, setFundingCheck] = useState({
+    status: "pending", // "pending" | "ok" | "failed"
+    verifiedEscrow: null,
+    error: null,
+  });
+  const [fundingCheckAttempt, setFundingCheckAttempt] = useState(0);
+  const [escrowV4SetupLoading, setEscrowV4SetupLoading] = useState(false);
+  const [escrowV4SetupError, setEscrowV4SetupError] = useState(null);
   // Bumped to remount the buyer's "I've sent the payment" slider so it
   // returns to its un-slid state after a hard-block error.
   const [paymentSliderKey, setPaymentSliderKey] = useState(0);
+  const [claimSliderKey, setClaimSliderKey] = useState(0);
   // Bumped to remount the refund sliders if the refund API call fails, so the
   // slider doesn't stay frozen at the right edge in awaiting-mobile state.
   const [refundSliderKey, setRefundSliderKey] = useState(0);
@@ -581,7 +631,6 @@ export default function TradeExecution() {
   const [celebrationOpen, setCelebrationOpen] = useState(false);
   const [celebrationDismissed, setCelebrationDismissed] = useState(null);
   const [payoutCelebOpen, setPayoutCelebOpen] = useState(false);
-  const [batchInfoOpen, setBatchInfoOpen] = useState(false);
   const [breakdownOpen, setBreakdownOpen] = useState(false);
 
   // Load the buyer's saved custom payout address from /v069/selfUser once
@@ -605,6 +654,87 @@ export default function TradeExecution() {
     if (savedCustomPayout?.address) setUseCustomPayout(true);
   }, [savedCustomPayout]);
 
+  // Seller side, before asking mobile to sign the release. Fetches the contract
+  // fresh (for the server's validateEncryptedTradeDetails flag and the trade
+  // details) and its sell offer (for the oldOfferId and instant trade
+  // declarations). Mirrors the checks mobile runs before signing
+  // (getEscrowWalletForOffer, verifyContractTradeDetailsById). Throws an
+  // error code on failure.
+  async function verifyContractTradeDetailsForRelease(contractId) {
+    const contractRes = await get(`/contract/${contractId}`);
+    const c = contractRes.ok ? await contractRes.json().catch(() => null) : null;
+    if (!c) throw new Error("CONTRACT_NOT_FOUND");
+    // buyer-only escrow: not the sell offer's escrow key, and the buyer
+    // already signed the release when marking the payment as made
+    if (c.escrowVersion === BUYER_ONLY_ESCROW_VERSION) return;
+    // a contract from a Buy Offer: the escrow holds our own key, and the
+    // buyer's declaration and both signatures of the trade details check out
+    if (isBuyOfferContract(c)) return verifyBuyOfferContract(c, "seller");
+
+    // the id from the contract id, not one the server echoes back
+    const sellOfferId = getSellOfferIdFromContract(c);
+    // owner-only details route: unlike GET /offer/:id (public, online offers
+    // only) it still serves the offer once it is in a contract, and it carries
+    // the oldOfferId and instantTradeSignature declarations
+    const offerRes = await get(`/offer/${sellOfferId}/details`);
+    const sellOffer = offerRes.ok ? await offerRes.json().catch(() => null) : null;
+    if (!sellOffer || String(sellOffer.id) !== sellOfferId)
+      throw new Error("SELL_OFFER_NOT_FOUND");
+
+    // a republished offer's escrow is signed with the ORIGINAL offer's key:
+    // only trust that oldOfferId if we signed it ourselves (enforced when the
+    // server sets validateOldOfferIdSignature)
+    const { oldOfferId, oldOfferIdSignature, validateOldOfferIdSignature } = sellOffer;
+    const isValidOldOfferId = await isValidOldOfferIdDeclaration({
+      id: sellOfferId,
+      oldOfferId,
+      oldOfferIdSignature,
+      validateOldOfferIdSignature,
+      ownPgpPublicKeys:
+        validateOldOfferIdSignature === true && oldOfferId
+          ? await getOwnPgpPublicKeys(auth)
+          : [],
+    });
+    if (!isValidOldOfferId) throw new Error("INVALID_OLD_OFFER_ID");
+
+    if (c.validateEncryptedTradeDetails !== true) return;
+
+    await verifyContractTradeDetails({
+      contract: c,
+      sellOffer: { id: sellOfferId, instantTradeSignature: sellOffer.instantTradeSignature },
+      sellerPrivKey: auth.pgpPrivKey,
+    });
+  }
+
+  // Contracts from a Buy Offer, either side: the same checks the app runs
+  // before funding, paying or signing (verifyEscrowV4,
+  // verifyBuyOfferContractTradeDetails). Throws an error code on failure.
+  async function verifyBuyOfferContract(c, role) {
+    // no escrow yet (the seller's phone hasn't sent its part): there is no
+    // address or payment details to show, nothing to check
+    if (isEscrowV4(c) && c.escrow) {
+      if (role === "buyer") {
+        if (!auth?.multisigXpub) throw new Error("MISSING_DATA");
+        verifyEscrowV4(c, role, {
+          ownPublicKey: deriveBuyerEscrowV4PubKey(auth.multisigXpub, c),
+        });
+      } else {
+        verifyEscrowV4(c, role, { ownPeachId: auth?.peachId });
+      }
+    }
+    await verifyBuyOfferContractTradeDetails(c, role, auth.pgpPrivKey);
+  }
+
+  // Buyer side, before saying the payment was made. Only contracts from a Buy
+  // Offer carry anything for the buyer to check.
+  async function verifyContractForPaymentMade(contractId) {
+    const contractRes = await get(`/contract/${contractId}`);
+    const c = contractRes.ok ? await contractRes.json().catch(() => null) : null;
+    if (!c) throw new Error("CONTRACT_NOT_FOUND");
+    if (isBuyOfferContract(c)) await verifyBuyOfferContract(c, "buyer");
+    return c;
+  }
+
   // Re-fetch the contract and merge the mobileAction* pending-action ids into
   // liveContract so the deep-link button picks up the new id immediately
   // after a `create…PendingAction` POST (no waiting for the periodic poll).
@@ -620,9 +750,9 @@ export default function TradeExecution() {
           ...prev,
           contract: {
             ...prev.contract,
-            mobileActionFundEscrowWasTriggered:
-              c.mobileActionFundEscrowWasTriggered ??
-              prev.contract.mobileActionFundEscrowWasTriggered,
+            mobileActionFundEscrowContractWasTriggered:
+              c.mobileActionFundEscrowContractWasTriggered ??
+              prev.contract.mobileActionFundEscrowContractWasTriggered,
             mobileActionRefundWasTriggered:
               c.mobileActionRefundWasTriggered ??
               prev.contract.mobileActionRefundWasTriggered,
@@ -632,6 +762,14 @@ export default function TradeExecution() {
             mobileActionPaymentConfirmedWasTriggered:
               c.mobileActionPaymentConfirmedWasTriggered ??
               prev.contract.mobileActionPaymentConfirmedWasTriggered,
+            mobileActionClaimEscrowWasTriggered:
+              c.mobileActionClaimEscrowWasTriggered ??
+              prev.contract.mobileActionClaimEscrowWasTriggered,
+            // taken verbatim: the server stops sending it once the escrow
+            // exists, and a stale id would re-seed the setup task
+            mobileActionSellerSubmitEscrowV4InfoWasTriggered:
+              c.mobileActionSellerSubmitEscrowV4InfoWasTriggered ?? null,
+            escrow: c.escrow ?? prev.contract.escrow,
           },
         };
       });
@@ -707,7 +845,7 @@ export default function TradeExecution() {
       if (routeId) savePendingTask(routeId, "refund");
     }
     if (
-      c.mobileActionFundEscrowWasTriggered &&
+      c.mobileActionFundEscrowContractWasTriggered &&
       pendingTaskType !== "fundEscrow"
     ) {
       setPendingTaskType("fundEscrow");
@@ -719,6 +857,25 @@ export default function TradeExecution() {
     ) {
       setPendingTaskType("release");
       if (routeId) savePendingTask(routeId, "release");
+    }
+    if (
+      c.mobileActionClaimEscrowWasTriggered &&
+      pendingTaskType !== "claimEscrow"
+    ) {
+      setPendingTaskType("claimEscrow");
+      if (routeId) savePendingTask(routeId, "claimEscrow");
+    }
+    // only while the contract still waits for the seller's escrow data: the
+    // action id can outlive that stage in liveContract, and seeding from it
+    // later would override e.g. the "release" task right after the slide
+    if (
+      c.mobileActionSellerSubmitEscrowV4InfoWasTriggered &&
+      !c.escrow &&
+      liveContract?.tradeStatus === "createEscrow" &&
+      pendingTaskType !== "sellerSubmitEscrowV4Info"
+    ) {
+      setPendingTaskType("sellerSubmitEscrowV4Info");
+      if (routeId) savePendingTask(routeId, "sellerSubmitEscrowV4Info");
     }
   }, [liveContract, routeId]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -799,6 +956,9 @@ export default function TradeExecution() {
     )
       return;
     if (liveContract.role !== "seller") return;
+    // escrow v4: only the seller's phone can set it up (EscrowV4SetupCard), and
+    // the server refuses this route for it
+    if (isEscrowV4(liveContract.contract)) return;
     escrowCreatedRef.current = true;
     (async () => {
       try {
@@ -840,6 +1000,8 @@ export default function TradeExecution() {
                 tradeStatus: c.tradeStatus,
                 direction: prev.contract?.direction,
                 escrowFundingTimeLimitExpired: c.escrowFundingTimeLimitExpired,
+                escrowVersion: c.escrowVersion,
+                canceledBy: c.canceledBy,
               }) ?? prev.tradeStatus;
             return {
               ...prev,
@@ -876,13 +1038,26 @@ export default function TradeExecution() {
           tradeStatus: c.tradeStatus,
           direction: isBuyer ? "buy" : "sell",
           escrowFundingTimeLimitExpired: c.escrowFundingTimeLimitExpired,
+          escrowVersion: c.escrowVersion,
+          canceledBy: c.canceledBy,
         });
         // Catches the buyer's payment-made action being overtaken while they
         // sit on the pending button — no status change accompanies it.
         syncPaymentMadeEffective(c);
         if (nextStatus && nextStatus !== signingStatusRef.current) {
+          // the escrow too: the 5s poll skips its full sync once the status
+          // already matches, so a status change caught here must bring it
           setLiveContract((prev) =>
-            prev ? { ...prev, tradeStatus: nextStatus } : prev,
+            prev
+              ? {
+                  ...prev,
+                  tradeStatus: nextStatus,
+                  contract: {
+                    ...prev.contract,
+                    escrow: c.escrow ?? prev.contract?.escrow ?? null,
+                  },
+                }
+              : prev,
           );
           setSigningModal(null);
           if (pendingTaskType) {
@@ -908,6 +1083,8 @@ export default function TradeExecution() {
           tradeStatus: c.tradeStatus ?? c.status,
           direction: isBuyer ? "buy" : "sell",
           escrowFundingTimeLimitExpired: c.escrowFundingTimeLimitExpired,
+          escrowVersion: c.escrowVersion,
+          canceledBy: c.canceledBy,
         });
         // Always sync unreadMessages — independent of status change
         if (
@@ -917,28 +1094,6 @@ export default function TradeExecution() {
           setLiveContract((prev) =>
             prev ? { ...prev, unreadMessages: c.unreadMessages } : prev,
           );
-        }
-        // Always sync batchInfo — its participants/timeRemaining tick while the
-        // trade sits in payoutPending and the tradeStatus stays unchanged.
-        {
-          const prevBI = liveContract.contract?.batchInfo ?? null;
-          const nextBI = c.batchInfo ?? null;
-          const changed =
-            (prevBI == null) !== (nextBI == null) ||
-            (prevBI && nextBI && (
-              prevBI.participants !== nextBI.participants ||
-              prevBI.maxParticipants !== nextBI.maxParticipants ||
-              prevBI.timeRemaining !== nextBI.timeRemaining ||
-              prevBI.completed !== nextBI.completed ||
-              prevBI.txId !== nextBI.txId
-            ));
-          if (changed) {
-            setLiveContract((prev) =>
-              prev
-                ? { ...prev, contract: { ...prev.contract, batchInfo: nextBI } }
-                : prev,
-            );
-          }
         }
         // Always sync release-tx fields — the buyer's contract response
         // gains `releaseTransaction` / `releaseTxId` once the seller has
@@ -963,6 +1118,16 @@ export default function TradeExecution() {
         // action leaves the trade in paymentRequired, so there's no status
         // change to ride along with.
         syncPaymentMadeEffective(c);
+        // the escrow address too: on an escrow v4 contract it appears once the
+        // seller's phone sends its part, and the 4s poll may have taken the
+        // status change already, leaving nothing for the guard below to catch
+        if (c.escrow && c.escrow !== liveContract.contract?.escrow) {
+          setLiveContract((prev) =>
+            prev
+              ? { ...prev, contract: { ...prev.contract, escrow: c.escrow } }
+              : prev,
+          );
+        }
         if (!newStatus || newStatus === liveContract.tradeStatus) return;
         setLiveContract((prev) =>
           prev
@@ -982,15 +1147,20 @@ export default function TradeExecution() {
                   ratingSeller: c.ratingSeller ?? prev.contract.ratingSeller ?? null,
                   // Pending-action ids (formerly booleans) — keep in sync so the
                   // "Open Peach App" deep-link button picks up server changes.
-                  mobileActionFundEscrowWasTriggered:
-                    c.mobileActionFundEscrowWasTriggered ??
-                    prev.contract.mobileActionFundEscrowWasTriggered,
+                  mobileActionFundEscrowContractWasTriggered:
+                    c.mobileActionFundEscrowContractWasTriggered ??
+                    prev.contract.mobileActionFundEscrowContractWasTriggered,
                   mobileActionRefundWasTriggered:
                     c.mobileActionRefundWasTriggered ??
                     prev.contract.mobileActionRefundWasTriggered,
                   mobileActionPaymentConfirmedWasTriggered:
                     c.mobileActionPaymentConfirmedWasTriggered ??
                     prev.contract.mobileActionPaymentConfirmedWasTriggered,
+                  mobileActionClaimEscrowWasTriggered:
+                    c.mobileActionClaimEscrowWasTriggered ??
+                    prev.contract.mobileActionClaimEscrowWasTriggered,
+                  mobileActionSellerSubmitEscrowV4InfoWasTriggered:
+                    c.mobileActionSellerSubmitEscrowV4InfoWasTriggered ?? null,
                 },
                 cancelationRequested:
                   c.cancelationRequested ?? prev.cancelationRequested,
@@ -1077,6 +1247,68 @@ export default function TradeExecution() {
     status === "createEscrow" ||
     status === "waitingForFunding";
 
+  // Verify the contract before showing the address to fund (seller) or the
+  // counterparty's payment details (contracts from a Buy Offer, either side),
+  // as the app does (TradeInformation): the escrow rebuilt from our own key,
+  // and the trade details. Fails closed: hidden until the check passes for the
+  // escrow address on screen
+  const isBuyOfferTrade = isBuyOfferContract(contract);
+  // escrow v4: the contract waits for the seller's phone to send its part of
+  // the escrow; until then there is no address to fund
+  const awaitingEscrowV4SellerData =
+    role === "seller" &&
+    isFundingStage &&
+    isEscrowV4(contract) &&
+    !contract?.escrow &&
+    !contract?.canceled;
+  const needsFundingCheck = role === "seller" && isFundingStage && !!contract?.escrow;
+  useEffect(() => {
+    if ((role !== "buyer" && role !== "seller") || !contract?.id) return;
+    if (!isBuyOfferTrade && !needsFundingCheck) return;
+    let cancelled = false;
+    setFundingCheck({ status: "pending", verifiedEscrow: null, error: null });
+    (async () => {
+      try {
+        const res = await get(`/contract/${contract.id}`);
+        const c = res.ok ? await res.json().catch(() => null) : null;
+        if (!c) throw new Error("CONTRACT_NOT_FOUND");
+        if (isBuyOfferContract(c)) await verifyBuyOfferContract(c, role);
+        if (!cancelled) setFundingCheck({ status: "ok", verifiedEscrow: c.escrow ?? null, error: null });
+      } catch (e) {
+        if (!cancelled) setFundingCheck({ status: "failed", verifiedEscrow: null, error: e.message });
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [role, isBuyOfferTrade, needsFundingCheck, contract?.id, contract?.escrow, fundingCheckAttempt]);
+  const escrowCheckPassed =
+    fundingCheck.status === "ok" && fundingCheck.verifiedEscrow === (contract?.escrow ?? null);
+  // no address yet: the card shows no address or QR either, nothing to check
+  const fundingAddressVerified = !contract?.escrow || escrowCheckPassed;
+  // only contracts from a Buy Offer carry anything to check before paying
+  const paymentDetailsVerified = !isBuyOfferTrade || escrowCheckPassed;
+  const verificationErrors =
+    role === "seller" && isFundingStage ? FUNDING_VERIFICATION_ERRORS : TRADE_VERIFICATION_ERRORS;
+  const verificationError =
+    verificationErrors[fundingCheck.error] ?? "Failed to verify the trade: " + fundingCheck.error;
+  // the counterparty's payment details are shown: not after cancellation, and
+  // not before the escrow is funded
+  const isPaymentDetailsStage =
+    ![
+      "tradeCanceled",
+      "confirmCancelation",
+      "refundOrReviveRequired",
+      "waitingForBuyerRefund",
+    ].includes(status) &&
+    ![
+      "createEscrow",
+      "fundEscrow",
+      "waitingForFunding",
+      "escrowWaitingForConfirmation",
+    ].includes(status);
+
   // Cancel the contract via POST /contract/:id/cancel. Shared by ActionPanel's
   // onAction("cancel_trade") (paymentTooLate seller + buyer paths) and the
   // seller's funding-stage Cancel button (EscrowFundingCard). Re-fetches to get
@@ -1097,6 +1329,8 @@ export default function TradeExecution() {
                 tradeStatus: c.tradeStatus,
                 direction: prev.contract?.direction,
                 escrowFundingTimeLimitExpired: c.escrowFundingTimeLimitExpired,
+                escrowVersion: c.escrowVersion,
+                canceledBy: c.canceledBy,
               }) ?? "tradeCanceled";
             return { ...prev, canceled: true, tradeStatus: nextStatus };
           });
@@ -1108,6 +1342,8 @@ export default function TradeExecution() {
                 tradeStatus: "tradeCanceled",
                 direction: prev.contract?.direction,
                 escrowFundingTimeLimitExpired: prev.escrowFundingTimeLimitExpired,
+                escrowVersion: prev.escrowVersion,
+                canceledBy: prev.canceledBy,
               }) ?? "tradeCanceled";
             return { ...prev, canceled: true, tradeStatus: nextStatus };
           });
@@ -1157,6 +1393,9 @@ export default function TradeExecution() {
     const ratedUserId = counterparty.id;
     if (!ratedUserId || ratedUserId === "unknown") {
       throw new Error("Counterparty id is missing");
+    }
+    if (!isPeachUserId(ratedUserId)) {
+      throw new Error("Counterparty id is not valid");
     }
     if (!auth?.pgpPrivKey) {
       throw new Error("PGP private key unavailable");
@@ -1212,6 +1451,8 @@ export default function TradeExecution() {
             tradeStatus: c.tradeStatus ?? c.status,
             direction: isBuyer ? "buy" : "sell",
             escrowFundingTimeLimitExpired: c.escrowFundingTimeLimitExpired,
+            escrowVersion: c.escrowVersion,
+            canceledBy: c.canceledBy,
           }) ?? "fundEscrow";
         setLiveContract({
           id: c.id,
@@ -1239,11 +1480,15 @@ export default function TradeExecution() {
             ratingBuyer: c.ratingBuyer ?? null,
             ratingSeller: c.ratingSeller ?? null,
             buyOffer69Id: c.buyOffer69Id ?? null,
-            batchInfo: c.batchInfo ?? null,
             mobileActionPaymentMadeIsEffective:
               c.mobileActionPaymentMadeIsEffective ?? null,
             mobileActionPaymentConfirmedWasTriggered:
               c.mobileActionPaymentConfirmedWasTriggered ?? null,
+            mobileActionClaimEscrowWasTriggered:
+              c.mobileActionClaimEscrowWasTriggered ?? null,
+            mobileActionSellerSubmitEscrowV4InfoWasTriggered:
+              c.mobileActionSellerSubmitEscrowV4InfoWasTriggered ?? null,
+            escrowVersion: c.escrowVersion ?? null,
           },
           counterparty: (() => {
             const cp = isBuyer ? (c.seller ?? {}) : (c.buyer ?? {});
@@ -1282,6 +1527,7 @@ export default function TradeExecution() {
           cancelationRequested: c.cancelationRequested ?? false,
           canceled: c.canceled ?? false,
           canceledBy: c.canceledBy ?? null,
+          escrowVersion: c.escrowVersion ?? null,
           paymentMade: c.paymentMade ?? null,
           escrowFundingTimeLimitExpired:
             c.escrowFundingTimeLimitExpired ?? false,
@@ -1316,6 +1562,15 @@ export default function TradeExecution() {
         const ownEncryptedPM = isBuyer
           ? c.buyerPaymentDataEncrypted
           : c.paymentDataEncrypted;
+        // paymentDataSignature is the seller's, buyerPaymentDataSignature the buyer's
+        const counterpartyPMSignature = isBuyer
+          ? c.paymentDataSignature
+          : c.buyerPaymentDataSignature;
+        const ownPMSignature = isBuyer
+          ? c.buyerPaymentDataSignature
+          : c.paymentDataSignature;
+        const counterpartyUser = isBuyer ? c.seller : c.buyer;
+        const ownUser = isBuyer ? c.buyer : c.seller;
         // Hashes the counterparty committed to: seller's live in hashedPaymentData,
         // buyer's in buyerHashedPaymentData. We recompute from the decrypted PM
         // below and flag a mismatch (someone submitted the wrong hashes).
@@ -1324,21 +1579,30 @@ export default function TradeExecution() {
           : c.buyerHashedPaymentData;
         const symKeyEnc = c.symmetricKeyEncrypted;
 
-        // Decrypt symmetric key (needed for both PM data and chat)
+        // Decrypt symmetric key (needed for both PM data and chat). It must be
+        // signed by a proven key of the buyer or the seller, otherwise it is
+        // rejected: no chat, and payment data only via asymmetric fallback
+        // (which is signature-checked on its own).
         if (symKeyEnc && auth.pgpPrivKey) {
-          try {
-            const raw = await decryptPGPMessage(symKeyEnc, auth.pgpPrivKey);
-            symKey = raw ? raw.trim() : null;
-            if (symKey) setChatSymKey(symKey);
-          } catch (err) {
-            console.warn(
-              "[Trade] Symmetric key decryption failed:",
-              err.message,
-            );
-          }
+          symKey = await decryptSymmetricKey({
+            symmetricKeyEncrypted: symKeyEnc,
+            symmetricKeySignature: c.symmetricKeySignature,
+            pgpPublicKeys: [
+              ...getUserProvenPgpPublicKeys(c.buyer),
+              ...getUserProvenPgpPublicKeys(c.seller),
+            ],
+            privKey: auth.pgpPrivKey,
+          });
+          if (symKey) setChatSymKey(symKey);
+          else console.warn("[Trade] Symmetric key rejected (undecryptable or invalid signature)");
         }
 
-        async function decryptPM(encrypted) {
+        // `signature` must be a detached signature over the decrypted JSON by
+        // `owner` (the user whose payment data it is), made with a PGP key they
+        // proved they own. Otherwise the data is rejected like undecryptable
+        // data: anyone holding the symmetric key (or the server) could have
+        // put it there. Mirrors mobile's decryptPaymentData.
+        async function decryptPM(encrypted, signature, owner) {
           if (!encrypted) return null;
           let pmJson = null;
           if (symKey) {
@@ -1352,6 +1616,10 @@ export default function TradeExecution() {
             } catch {}
           }
           if (!pmJson) return null;
+          if (!(await isSignedByUser({ message: pmJson, signature, user: owner }))) {
+            console.error("[Trade] PAYMENT_DATA_SIGNATURE_INVALID");
+            return null;
+          }
           try {
             const pmData = JSON.parse(pmJson);
             return { ...pmData, type: pmData.type ?? c.paymentMethod ?? "" };
@@ -1363,7 +1631,11 @@ export default function TradeExecution() {
 
         // Counterparty PM (existing behavior)
         if (encryptedPM) {
-          const pmData = await decryptPM(encryptedPM);
+          const pmData = await decryptPM(
+            encryptedPM,
+            counterpartyPMSignature,
+            counterpartyUser,
+          );
           if (pmData) {
             // verifyPaymentDataHashes returns false only on a confident mismatch;
             // null (missing/unparseable hashes) must NOT raise a false alarm.
@@ -1389,7 +1661,7 @@ export default function TradeExecution() {
 
         // User's own PM — best-effort; don't surface an error if it fails
         if (ownEncryptedPM) {
-          const pmData = await decryptPM(ownEncryptedPM);
+          const pmData = await decryptPM(ownEncryptedPM, ownPMSignature, ownUser);
           if (pmData) {
             setLiveContract((prev) =>
               prev ? { ...prev, ownPaymentDetails: pmData } : prev,
@@ -1616,35 +1888,8 @@ export default function TradeExecution() {
 
   const unreadCount = liveContract?.unreadMessages ?? 0;
 
-  const hasBatchInfo = !!contract?.batchInfo;
-  const payoutPendingSubtitle = (
-    <>
-      Your sats are{" "}
-      {hasBatchInfo ? (
-        <button
-          type="button"
-          className="payout-batching-link"
-          onClick={() => setBatchInfoOpen(true)}
-        >
-          on their way to your wallet
-        </button>
-      ) : (
-        "on their way to your wallet"
-      )}
-      . This may take a few minutes, especially if you use our batching system.
-      Accelerate your payout in the{" "}
-      <button
-        type="button"
-        className="payout-batching-link"
-        onClick={() =>
-          navigate("/settings", { state: { openSection: "tx-batching" } })
-        }
-      >
-        settings
-      </button>{" "}
-      for a small extra fee.
-    </>
-  );
+  const payoutPendingSubtitle =
+    "Your sats are on their way to your wallet. This may take a few minutes.";
 
   const counterpartyCard = (
     <div
@@ -2126,6 +2371,32 @@ export default function TradeExecution() {
                   </div>
                 )}
 
+                {/* Buyer-escrow contract cancelled by the buyer — the buyer refunds */}
+                {status === "waitingForBuyerRefund" && role === "seller" && (
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 8,
+                      background: "var(--black-5)",
+                      border: "1px solid var(--black-10)",
+                      borderRadius: 8,
+                      padding: "10px 12px",
+                      marginBottom: 12,
+                      fontSize: ".83rem",
+                      color: "var(--black-65)",
+                      fontWeight: 600,
+                      lineHeight: 1.5,
+                    }}
+                  >
+                    <span>
+                      The buyer cancelled this trade. Waiting for the buyer to
+                      perform the refund — the escrowed bitcoin will be sent back
+                      to your refund address.
+                    </span>
+                  </div>
+                )}
+
                 {/* Trade cancelled — final state */}
                 {(status === "tradeCanceled" || status === "confirmCancelation") && (() => {
                   const message = (() => {
@@ -2198,6 +2469,31 @@ export default function TradeExecution() {
                     </div>
                   );
                 })()}
+
+                {/* claimEscrowRequired — escrow v4, the buyer won the dispute */}
+                {status === "claimEscrowRequired" && role === "buyer" && (
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 8,
+                      background: "var(--primary-mild)",
+                      border: "1px solid rgba(196,81,4,.15)",
+                      borderRadius: 8,
+                      padding: "10px 12px",
+                      marginBottom: 12,
+                      fontSize: ".83rem",
+                      color: "var(--primary-dark)",
+                      fontWeight: 600,
+                      lineHeight: 1.5,
+                    }}
+                  >
+                    <span>
+                      You won the dispute. Sign the transaction on your mobile app
+                      to receive the bitcoin of the escrow.
+                    </span>
+                  </div>
+                )}
 
                 {/* Payout pending — buyer: sats arriving */}
                 {status === "payoutPending" && role === "buyer" && (
@@ -2437,6 +2733,8 @@ export default function TradeExecution() {
                                       tradeStatus: c.tradeStatus,
                                       direction: prev.contract?.direction,
                                       escrowFundingTimeLimitExpired: c.escrowFundingTimeLimitExpired,
+                                      escrowVersion: c.escrowVersion,
+                                      canceledBy: c.canceledBy,
                                     }) ?? prev.tradeStatus;
                                   return { ...prev, tradeStatus: nextStatus };
                                 });
@@ -2565,18 +2863,21 @@ export default function TradeExecution() {
                 </div> {/* /funding-left-col */}
 
                 {/* Payment details (buyer sees seller's payment info, or vice versa) — moved ABOVE the Actions panel so a buyer about to confirm can read the seller's IBAN without scrolling past the slider. Hidden after cancellation and hidden from buyer until escrow is funded. */}
-                {paymentDetails &&
-                  ![
-                    "tradeCanceled",
-                    "confirmCancelation",
-                    "refundOrReviveRequired",
-                  ].includes(status) &&
-                  ![
-                    "createEscrow",
-                    "fundEscrow",
-                    "waitingForFunding",
-                    "escrowWaitingForConfirmation",
-                  ].includes(status) && (
+                {/* Contracts from a Buy Offer: no payment details until the
+                    escrow and the trade details check out */}
+                {paymentDetails && isPaymentDetailsStage && !paymentDetailsVerified && (
+                  <div className="panel-section">
+                    <div className="panel-section-title">
+                      {role === "seller" ? "Buyer" : "Seller"} Payment Details
+                    </div>
+                    <EscrowVerificationCard
+                      status={fundingCheck.status}
+                      error={verificationError}
+                      onRetry={() => setFundingCheckAttempt((n) => n + 1)}
+                    />
+                  </div>
+                )}
+                {paymentDetails && isPaymentDetailsStage && paymentDetailsVerified && (
                     <>
                       {role === "buyer" && contract.escrow && (
                         <CollapsibleAddressSection
@@ -2645,6 +2946,7 @@ export default function TradeExecution() {
                         <PaymentDetailsCard
                           details={paymentDetails}
                           compact={status === "tradeCompleted"}
+                          masked={paymentDetailsHashMismatch}
                         />
                       </div>
                       {ownPaymentDetails && (
@@ -2672,11 +2974,65 @@ export default function TradeExecution() {
                         status === "wrongAmountFundedOnContractRefundWaiting")
                     ) && <div className="panel-section-title">Actions</div>}
 
-                  {/* Escrow funding card — inside actions for seller */}
+                  {/* Escrow funding card — inside actions for seller. Only
+                      for an address that passed the escrow checks */}
+                  {awaitingEscrowV4SellerData && (
+                    <EscrowV4SetupCard
+                      actionId={
+                        contract.mobileActionSellerSubmitEscrowV4InfoWasTriggered ??
+                        (pendingTaskType === "sellerSubmitEscrowV4Info" ||
+                        hasPendingTask(routeId, "sellerSubmitEscrowV4Info")
+                          ? true
+                          : null)
+                      }
+                      loading={escrowV4SetupLoading}
+                      error={escrowV4SetupError}
+                      onCancelTrade={cancelTrade}
+                      onRequest={async () => {
+                        setEscrowV4SetupError(null);
+                        setEscrowV4SetupLoading(true);
+                        try {
+                          const res = await post(
+                            `/contract/${contract.id}/createSellerSubmitEscrowV4InfoPendingAction`,
+                          );
+                          if (!res.ok) {
+                            const err = await res.json().catch(() => null);
+                            throw new Error(
+                              err?.error || err?.message || `HTTP ${res.status}`,
+                            );
+                          }
+                          savePendingTask(routeId, "sellerSubmitEscrowV4Info");
+                          setPendingTaskType("sellerSubmitEscrowV4Info");
+                          await refreshContractMobileActions();
+                        } catch (e) {
+                          setEscrowV4SetupError(
+                            "Failed to send the request: " + e.message,
+                          );
+                        } finally {
+                          setEscrowV4SetupLoading(false);
+                        }
+                      }}
+                    />
+                  )}
                   {role === "seller" &&
+                    !awaitingEscrowV4SellerData &&
                     (status === "fundEscrow" ||
                       status === "createEscrow" ||
-                      status === "waitingForFunding") && (
+                      status === "waitingForFunding") &&
+                    !fundingAddressVerified && (
+                      <EscrowVerificationCard
+                        status={fundingCheck.status}
+                        error={verificationError}
+                        onRetry={() => setFundingCheckAttempt((n) => n + 1)}
+                        onCancelTrade={cancelTrade}
+                      />
+                    )}
+                  {role === "seller" &&
+                    !awaitingEscrowV4SellerData &&
+                    (status === "fundEscrow" ||
+                      status === "createEscrow" ||
+                      status === "waitingForFunding") &&
+                    fundingAddressVerified && (
                       <EscrowFundingCard
                         address={contract.escrow}
                         sats={contract.amount}
@@ -2684,9 +3040,9 @@ export default function TradeExecution() {
                         onCancelTrade={cancelTrade}
                         fundLoading={fundEscrowLoading}
                         fundActionId={
-                          // mobileActionFundEscrowWasTriggered is now an integer id.
+                          // mobileActionFundEscrowContractWasTriggered is now an integer id.
                           // Fall back to a truthy sentinel when only the local task flag is set.
-                          contract.mobileActionFundEscrowWasTriggered ??
+                          contract.mobileActionFundEscrowContractWasTriggered ??
                           (pendingTaskType === "fundEscrow" ||
                           hasPendingTask(routeId, "fundEscrow")
                             ? true
@@ -2860,16 +3216,14 @@ export default function TradeExecution() {
                     </div>
                   )}
 
-                  {/* Buyer-only: GroupHug widget, just above the "I've sent the
-                      payment" slider. Read-only mirror of the user's batching
-                      setting (editable from Settings). */}
+                  {/* Buyer-only: payout address choice, just above the "I've
+                      sent the payment" slider. */}
                   {status === "paymentRequired" &&
                     role === "buyer" &&
                     !scenario.paymentTimedOut &&
                     !scenario.cancelationRequested &&
                     pendingTaskType !== "confirmPayment" && (
                       <>
-                        <BuyerGroupHugDisplay />
                         <BuyerPayoutAddressSelect
                           selection={useCustomPayout ? "custom" : "peach"}
                           onChange={(next) =>
@@ -2895,6 +3249,7 @@ export default function TradeExecution() {
                         pendingTask={pendingTaskType}
                         paymentSliderKey={paymentSliderKey}
                         refundSliderKey={refundSliderKey}
+                        claimSliderKey={claimSliderKey}
                         onPendingClick={() => {
                           // refund / fund-escrow / confirm-payment / release — inline pending state only, no modal.
                           if (
@@ -2968,6 +3323,15 @@ export default function TradeExecution() {
                               );
                               if (res.ok) {
                                 const data = await res.json().catch(() => ({}));
+                                // The republished offer has a new id and needs its
+                                // own declaration. Not awaited, never throws.
+                                if (data.newOfferId) {
+                                  declareInstantTradeIfMissing(data.newOfferId);
+                                  // The revived offer declares which offer it
+                                  // came from, checked against the offer we
+                                  // asked to revive. Not awaited, never throws.
+                                  declareOldOfferId(offerId, data.newOfferId);
+                                }
                                 setLiveContract((prev) =>
                                   prev
                                     ? {
@@ -2995,6 +3359,31 @@ export default function TradeExecution() {
                             } catch (e) {
                               setActionError("Republish error: " + e.message);
                             }
+                          } else if (action === "claim_escrow") {
+                            // escrow v4, the buyer won the dispute: the phone
+                            // writes and signs the claim through the buyer leaf
+                            setActionError(null);
+                            try {
+                              const res = await post(
+                                `/contract/${contract.id}/createClaimEscrowPendingAction`,
+                              );
+                              if (!res.ok) {
+                                const err = await res.json().catch(() => null);
+                                const msg =
+                                  err?.error || err?.message || `HTTP ${res.status}`;
+                                // FORBIDDEN: an action is already pending (or the
+                                // claim is no longer possible): refresh, show pending
+                                if (res.status !== 403) throw new Error(msg);
+                              }
+                              savePendingTask(routeId, "claimEscrow");
+                              setPendingTaskType("claimEscrow");
+                              await refreshContractMobileActions();
+                            } catch (e) {
+                              setActionError(
+                                "Failed to request the claim: " + e.message,
+                              );
+                              setClaimSliderKey((k) => k + 1);
+                            }
                           } else if (action === "refund_escrow") {
                             setActionError(null);
                             try {
@@ -3021,9 +3410,28 @@ export default function TradeExecution() {
                           } else if (action === "payment_sent") {
                             setActionError(null);
                             try {
+                              // a contract from a Buy Offer: check the escrow
+                              // and the trade details before saying we paid
+                              let fresh;
+                              try {
+                                fresh = await verifyContractForPaymentMade(contract.id);
+                              } catch (e) {
+                                setActionError(
+                                  TRADE_VERIFICATION_ERRORS[e.message] ??
+                                    "Failed to verify the trade: " + e.message,
+                                );
+                                setPaymentSliderKey((k) => k + 1);
+                                return;
+                              }
+                              // escrow v3/v4: the phone signs the release with
+                              // the buyer's key, so the shortcuts below (no
+                              // signature) don't apply: always the mobile action
+                              const buyerSigns =
+                                Number(fresh?.escrowVersion) === BUYER_ONLY_ESCROW_VERSION ||
+                                Number(fresh?.escrowVersion) === ESCROW_V4_VERSION;
                               // (1) Fast path: contract already has a release
                               // address — server finalizes without a signature.
-                              if (liveContract?.releaseAddress) {
+                              if (!buyerSigns && liveContract?.releaseAddress) {
                                 const res = await post(
                                   `/contract/${contract.id}/payment/confirm`,
                                 );
@@ -3045,7 +3453,7 @@ export default function TradeExecution() {
                               // /payment/confirm. The dropdown was the user's
                               // choice; no follow-up confirmation modal.
                               // Hard-block if signature or address didn't load.
-                              if (useCustomPayout) {
+                              if (!buyerSigns && useCustomPayout) {
                                 if (
                                   !savedCustomPayout?.address ||
                                   !savedCustomPayout?.bip322Signature
@@ -3102,6 +3510,19 @@ export default function TradeExecution() {
                           } else if (action === "release_bitcoin") {
                             setActionError(null);
                             try {
+                              // a contract from a (non instant trade) sell offer
+                              // must carry trade details naming this buyer, signed
+                              // by both parties. Checked before the signing request
+                              // is created, so nothing gets signed otherwise.
+                              try {
+                                await verifyContractTradeDetailsForRelease(contract.id);
+                              } catch (e) {
+                                setActionError(
+                                  TRADE_VERIFICATION_ERRORS[e.message] ??
+                                    "Failed to verify the trade: " + e.message,
+                                );
+                                return;
+                              }
                               const res = await post(
                                 `/contract/${contract.id}/payment/createPaymentConfirmedPendingAction`,
                               );
@@ -3191,6 +3612,7 @@ export default function TradeExecution() {
                     "tradeCanceled",
                     "confirmCancelation",
                     "refundOrReviveRequired",
+                    "waitingForBuyerRefund",
                   ].includes(status) &&
                   !(
                     role === "buyer" &&
@@ -3340,18 +3762,6 @@ export default function TradeExecution() {
           }}
         />
       )}
-
-      {/* ── BATCH INFO (GROUPHUG) MODAL ── */}
-      <BatchInfoModal
-        open={batchInfoOpen}
-        onClose={() => setBatchInfoOpen(false)}
-        batchInfo={contract?.batchInfo}
-        payoutAddress={liveContract?.releaseAddress}
-        onAccelerate={() => {
-          setBatchInfoOpen(false);
-          navigate("/settings", { state: { openSection: "tx-batching" } });
-        }}
-      />
 
       {/* ── TRADE BREAKDOWN POPUP (buyer only) ── */}
       {breakdownOpen && role === "buyer" && contract && (

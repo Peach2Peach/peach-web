@@ -12,7 +12,7 @@ import { useNavigate, useLocation } from "react-router-dom";
 import { formatPeachId } from "./Navbars.jsx";
 import { SatsAmount } from "./BitcoinAmount.jsx";
 import { useApi } from "../hooks/useApi.js";
-import { useCurrency } from "./AppLayout.jsx";
+import { useCurrency } from "../hooks/useCurrency.js";
 import { useUserPMs } from "../hooks/useUserPMs.js";
 import { useMeetupEvents } from "../hooks/useMeetupEvents.js";
 import { syncPMsToServer } from "../utils/pmSync.js";
@@ -20,9 +20,14 @@ import { markSentRequestCreated } from "../hooks/useNotifications.js";
 import { fetchWithSessionCheck } from "../utils/sessionGuard.js";
 import {
   generateSymmetricKey, encryptForRecipients, encryptSymmetric,
-  signPGPMessage, hashPaymentFields,
+  signPGPMessage, hashPaymentFields, normalizePaymentData,
 } from "../utils/pgp.js";
 import { fmtFiat, hasPrice, satsToFiatRaw, PRICE_PLACEHOLDER } from "../utils/format.js";
+import { createEncryptedTradeDetails, getOfferPrice } from "../utils/tradeDetails.js";
+import { createBuyOfferTradeDetails } from "../utils/buyOfferTradeDetails.js";
+import { ESCROW_V4_VERSION } from "../utils/escrowV4.js";
+import { getProvenPgpPublicKeys } from "../utils/pgpKeyProof.js";
+import { useSubmitMissingInstantTradeSignature } from "../hooks/useSubmitMissingInstantTradeSignature.js";
 import PeachRating from "./PeachRating.jsx";
 import Avatar from "./Avatar.jsx";
 import RepeatTraderBadge from "./RepeatTraderBadge.jsx";
@@ -259,6 +264,15 @@ export default function OfferDetailPopup({
     setPendingSelectId(null);
   }, [pendingSelectId, userPMs, offer, popupCurrency, selectedCurrency]);
 
+  // Own sell offer: /v069/sellOffer/:id (polled below) reports
+  // instantTradeSignature: null when it hasn't been declared yet — declare it.
+  const ownSellDetails = offer?.isOwn && offer?.type === "ask" ? offerDetails?.details : null;
+  useSubmitMissingInstantTradeSignature(
+    ownSellDetails && String(ownSellDetails.id ?? offer.id) === String(offer.id)
+      ? [{ ...ownSellDetails, id: offer.id }]
+      : [],
+  );
+
   // ── Fetch details + polling (mirrors market-view 183-300) ──
   useEffect(() => {
     if (!offer || !auth) {
@@ -270,6 +284,10 @@ export default function OfferDetailPopup({
     const isOwn = offer.isOwn;
     const isSell = offer.type === "ask";
     const offerTypePath = isSell ? "sellOffer" : "buyOffer";
+    // Only sell offers can be matched to the viewer's contracts. A buy offer's
+    // id has no relation to contract ids / ContractSummary.offerId, so matching
+    // on it produces false "Trade accepted" states for unrelated trades.
+    const matchContracts = isSell && !isOwn;
     let cancelled = false;
     setDetailsLoading(true);
     setOfferDetails(null);
@@ -285,9 +303,9 @@ export default function OfferDetailPopup({
           isOwn
             ? Promise.resolve(null)
             : fetchWithSessionCheck(`${v069Base}/${offerTypePath}/${offerId}/tradeRequestPerformed`, { headers: hdrs }),
-          isOwn
-            ? Promise.resolve(null)
-            : get('/contracts/summary'),
+          matchContracts
+            ? get('/contracts/summary')
+            : Promise.resolve(null),
         ]);
         if (cancelled) return;
         const details = detailsRes && detailsRes.ok ? await detailsRes.json().catch(() => null) : null;
@@ -305,7 +323,9 @@ export default function OfferDetailPopup({
           }
         }
         let acceptedContract = null;
-        let contractsConfirmedNoMatch = false;
+        // Buy offers never match a contract, so treat them as a confirmed
+        // "no match": a vanished trade request then closes the popup as usual.
+        let contractsConfirmedNoMatch = !isSell;
         if (contractsRes && contractsRes.ok) {
           const list = await contractsRes.json().catch(() => null);
           if (Array.isArray(list)) {
@@ -372,21 +392,21 @@ export default function OfferDetailPopup({
     return offer.currencies.find(c => pmWorksForCurrency(offer, pm, c)) ?? null;
   }
 
+  // only keys the counterparty proved they own: we encrypt to these
   async function resolveCounterpartyKeys(offer) {
-    const direct = (offer._raw?.user?.pgpPublicKeys ?? [])
-      .map(k => typeof k === "string" ? k : k?.publicKey)
-      .filter(Boolean);
-    if (direct.length > 0) return direct;
-
     const userId = offer._raw?.userId ?? offer._raw?.user?.id;
     if (!userId) return [];
+    const direct = getProvenPgpPublicKeys({
+      userId,
+      pgpPublicKeys: offer._raw?.user?.pgpPublicKeys,
+    });
+    if (direct.length > 0) return direct;
+
     try {
       const res = await get(`/user/${userId}`);
       if (!res.ok) return [];
       const user = await res.json().catch(() => null);
-      return (user?.pgpPublicKeys ?? [])
-        .map(k => typeof k === "string" ? k : k?.publicKey)
-        .filter(Boolean);
+      return getProvenPgpPublicKeys({ userId, pgpPublicKeys: user?.pgpPublicKeys });
     } catch {
       return [];
     }
@@ -542,6 +562,8 @@ export default function OfferDetailPopup({
     for (const [k, v] of Object.entries(pmDetails)) {
       if (!STRUCTURAL.has(k) && typeof v !== "object") cleanData[k] = v;
     }
+    // Canonical IBAN etc. — PMs saved before normalization may still have spaces.
+    Object.assign(cleanData, normalizePaymentData(cleanData));
 
     try {
       const symmetricKey = generateSymmetricKey();
@@ -572,6 +594,66 @@ export default function OfferDetailPopup({
       }
 
       const offerType = offer.type === "bid" ? "buyOffer" : "sellOffer";
+
+      // Trade request to a sell offer: the server requires the trade terms,
+      // encrypted to the seller's PGP keys and signed by us (the buyer).
+      // To a buy offer, we are the seller: we write them, for both of us.
+      let tradeDetailsFields = {};
+      if (offerType === "buyOffer") {
+        const buyerId = offer._raw?.user?.id ?? offer._raw?.userId ?? offer.userId;
+        const amount = offer.amount;
+        const premium = offer._raw?.premium ?? offer.premium;
+        const price = getOfferPrice({ amount, premium, prices: allPrices, currency: popupCurrency });
+        if (!price) {
+          onToast(`No market price for ${popupCurrency} — please try again`, "error");
+          setTradeLoading(false);
+          return;
+        }
+        if (!buyerId || !auth.peachId) throw new Error("Missing buyer or seller id");
+        tradeDetailsFields = {
+          ...(await createBuyOfferTradeDetails(
+            {
+              buyer: buyerId,
+              seller: auth.peachId,
+              offerId: offer.id,
+              paymentMethod: pmObj.type,
+              amount,
+              price,
+              premium,
+              currency: popupCurrency,
+            },
+            counterpartyKeys,
+            auth.pgpPrivKey,
+          )),
+          escrowVersion: ESCROW_V4_VERSION,
+        };
+      } else if (offerType === "sellOffer") {
+        const sellerId = offer._raw?.user?.id ?? offer._raw?.userId ?? offer.userId;
+        const amount = offer.amount;
+        const premium = offer._raw?.premium ?? offer.premium;
+        const price = getOfferPrice({ amount, premium, prices: allPrices, currency: popupCurrency });
+        if (!price) {
+          onToast(`No market price for ${popupCurrency} — please try again`, "error");
+          setTradeLoading(false);
+          return;
+        }
+        if (!sellerId || !auth.peachId) throw new Error("Missing buyer or seller id");
+        tradeDetailsFields = await createEncryptedTradeDetails(
+          {
+            buyer: auth.peachId,
+            seller: sellerId,
+            offerId: offer.id,
+            paymentMethod: pmObj.type,
+            amount,
+            price,
+            premium,
+            currency: popupCurrency,
+          },
+          counterpartyKeys,
+          auth.pgpPrivKey,
+        );
+      }
+
       const v069Base = auth.baseUrl.replace(/\/v1$/, '/v069');
       const res = await fetchWithSessionCheck(`${v069Base}/${offerType}/${offer.id}/tradeRequestPerformed`, {
         method: "POST",
@@ -587,9 +669,10 @@ export default function OfferDetailPopup({
           paymentDataSignature,
           symmetricKeyEncrypted,
           symmetricKeySignature,
-          // Trading against a buy offer means we're the seller, so the escrow
-          // the server sets up for this trade must be a v2 escrow.
-          ...(offerType === "buyOffer" ? { escrowVersion: 2 } : {}),
+          // Trading against a buy offer means we're the seller: escrow v4.
+          // No escrow data here: once the contract starts, our phone sends
+          // our part of the escrow (key, nonce, return address)
+          ...tradeDetailsFields,
         }),
       });
 
@@ -629,6 +712,8 @@ export default function OfferDetailPopup({
     for (const [k, v] of Object.entries(pmDetails)) {
       if (!STRUCTURAL.has(k) && typeof v !== "object") cleanData[k] = v;
     }
+    // Canonical IBAN etc. — PMs saved before normalization may still have spaces.
+    Object.assign(cleanData, normalizePaymentData(cleanData));
     console.log("[InstantTrade] cleanData:", cleanData);
 
     let symmetricKeyEncrypted = null;
@@ -667,6 +752,7 @@ export default function OfferDetailPopup({
       console.log("[InstantTrade] encryption done, paymentDataEncrypted:", !!paymentDataEncrypted);
 
       const offerType = offer.type === "bid" ? "buyOffer" : "sellOffer";
+
       const v069Base = auth.baseUrl.replace(/\/v1$/, '/v069');
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 30000);
@@ -684,9 +770,10 @@ export default function OfferDetailPopup({
           paymentDataSignature,
           symmetricKeyEncrypted,
           symmetricKeySignature,
-          // Trading against a buy offer means we're the seller, so the escrow
-          // the server sets up for this trade must be a v2 escrow.
-          ...(offerType === "buyOffer" ? { escrowVersion: 2 } : {}),
+          // Trading against a buy offer means we're the seller: escrow v4,
+          // set up from our phone once the contract starts. Instant trades
+          // carry no trade details.
+          ...(offerType === "buyOffer" ? { escrowVersion: ESCROW_V4_VERSION } : {}),
         }),
         signal: controller.signal,
       });
@@ -1141,10 +1228,11 @@ export default function OfferDetailPopup({
             </>
           )}
 
-          {/* Temporary trading-conditions notice — buyer side only, i.e. when
-              requesting a trade on someone else's sell offer. */}
+          {/* Temporary trading-conditions notice when requesting a trade on
+              someone else's sell offer, whose escrow is single-sig. Buy
+              offers use the MuSig2 escrow with dispute leaves, so no notice. */}
           {!isOwn && offer.type === "ask" && (
-            <TradingConditionsBanner style={{marginTop:16}}/>
+            <TradingConditionsBanner style={{marginTop:16}} side="buyer" />
           )}
 
         </div>
