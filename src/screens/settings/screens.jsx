@@ -780,6 +780,14 @@ export function NodeSubScreen({ onBack }) {
 
 // ── ContactSubScreen ─────────────────────────────────────────────────────────
 
+const CONTACT_TOPIC_LABELS = {
+  general: "General inquiry",
+  support: "Support",
+  bug: "Bug report",
+  feedback: "Feedback",
+  partnership: "Partnership",
+};
+
 export function ContactSubScreen({ onBack }) {
   const { post, auth } = useApi();
   const [topic, setTopic] = useState("general");
@@ -790,27 +798,32 @@ export function ContactSubScreen({ onBack }) {
   const [error, setError] = useState(null);
   const [showSuccess, setShowSuccess] = useState(false);
 
-  const canSubmit = topic && message.trim().length > 0 && !submitting;
+  const emailValid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
+  const canSubmit = topic && message.trim().length > 0 && emailValid && !submitting;
 
   async function handleSubmit() {
     setSubmitting(true);
     setError(null);
     try {
-      if (auth) {
-        const res = await post('/contact/report', {
-          topic,
-          reason: reason.trim() || undefined,
-          message: message.trim(),
-          email: email.trim() || undefined,
-        });
-        if (!res.ok) {
-          const err = await res.json().catch(() => ({}));
-          setError(err.message || "Failed to send — try again");
-          setSubmitting(false);
-          return;
-        }
-      } else {
-        await new Promise(r => setTimeout(r, 800));
+      // Same contract as the mobile app (peach-app useSendReport): the server
+      // requires email, reason, topic and message, and creates a support ticket
+      // for the email address. "reason" is the category, "topic" the subject.
+      const reasonLabel = CONTACT_TOPIC_LABELS[topic] ?? topic;
+      const fullMessage = `${message.trim()}\n\nUser ID: ${auth?.peachId || "No public key available"}`
+        + `\n\nSent from Peach Web (${window.location.host})`;
+      const res = await post('/contact/report', {
+        email: email.trim(),
+        reason: reasonLabel,
+        topic: reason.trim() || reasonLabel,
+        message: fullMessage,
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        setError(err.error === "INTERNAL_SERVER_ERROR" || !err.error
+          ? "Failed to send — try again"
+          : `Failed to send — ${err.error}`);
+        setSubmitting(false);
+        return;
       }
       setSubmitting(false);
       setShowSuccess(true);
@@ -857,11 +870,9 @@ export function ContactSubScreen({ onBack }) {
         <div style={labelStyle}>topic</div>
         <select value={topic} onChange={e => setTopic(e.target.value)}
           style={{ ...inputStyle, cursor:"pointer", appearance:"auto" }}>
-          <option value="general">General inquiry</option>
-          <option value="support">Support</option>
-          <option value="bug">Bug report</option>
-          <option value="feedback">Feedback</option>
-          <option value="partnership">Partnership</option>
+          {Object.entries(CONTACT_TOPIC_LABELS).map(([value, label]) => (
+            <option key={value} value={value}>{label}</option>
+          ))}
         </select>
       </div>
 
@@ -884,7 +895,7 @@ export function ContactSubScreen({ onBack }) {
 
       {/* Email */}
       <div style={{ marginBottom:28 }}>
-        <div style={labelStyle}>email <span style={{ color:"var(--black-65)", fontWeight:500 }}>(optional)</span></div>
+        <div style={labelStyle}>email <span style={{ color:"var(--primary)" }}>*</span></div>
         <input value={email} onChange={e => setEmail(e.target.value)}
           placeholder="your@email.com"
           type="email"
@@ -903,7 +914,7 @@ export function AboutSubScreen({ onBack }) {
   const links = [
     { icon:"🌐", label:"Website",  url:"https://peachbitcoin.com" },
     { icon:"𝕏",  label:"Twitter / X", url:"https://x.com/peachbitcoin" },
-    { icon:"💬", label:"Telegram", url:"https://t.me/+5xWlXoI5Nrk3ZmQ0" },
+    { icon:"💬", label:"Telegram", url:"https://t.me/+vhBVLv6zoLgyYjlk" },
     { icon:"📖", label:"GitHub",   url:"https://github.com/Peach2Peach" },
   ];
 
