@@ -198,8 +198,11 @@ export const getSellOfferIdFromContract = ({ id }) => String(id).split("-")[0];
  * @param {object} p.contract - GET /contract/:id response
  * @param {{ id: string|number, instantTradeSignature?: string|null }} p.sellOffer
  * @param {string} p.sellerPrivKey - armored PGP private key of the logged-in seller
+ * @param {string|number} [p.expectedOfferId] - the offer the trade details must
+ *   name: the contract's Sell Offer by default, or, on a trade on a non-VIP Sell
+ *   Offer, that offer (the one the buyer saw)
  */
-export async function verifyContractTradeDetails({ contract, sellOffer, sellerPrivKey }) {
+export async function verifyContractTradeDetails({ contract, sellOffer, sellerPrivKey, expectedOfferId }) {
   if (contract?.validateEncryptedTradeDetails !== true) return;
 
   const fail = (reason) => {
@@ -260,6 +263,7 @@ export async function verifyContractTradeDetails({ contract, sellOffer, sellerPr
   if (details?.buyer !== contract.buyer.id) fail("buyer mismatch");
   if (details?.seller !== contract.seller.id) fail("seller mismatch");
   // the rest is compared against the contract itself (GET contract)
-  if (details?.offerId !== Number(getSellOfferIdFromContract(contract))) fail("offer mismatch");
+  if (details?.offerId !== Number(expectedOfferId ?? getSellOfferIdFromContract(contract)))
+    fail("offer mismatch");
   if (details?.amount !== String(contract.amount)) fail("amount mismatch");
 }

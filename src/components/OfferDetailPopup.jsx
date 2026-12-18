@@ -26,6 +26,7 @@ import { fmtFiat, hasPrice, satsToFiatRaw, PRICE_PLACEHOLDER } from "../utils/fo
 import { createEncryptedTradeDetails, getOfferPrice } from "../utils/tradeDetails.js";
 import { createBuyOfferTradeDetails } from "../utils/buyOfferTradeDetails.js";
 import { ESCROW_V4_VERSION } from "../utils/escrowV4.js";
+import { getSellOfferTradeEscrowV4BuyerData } from "../utils/sellOfferTradeEscrowV4.js";
 import { getProvenPgpPublicKeys } from "../utils/pgpKeyProof.js";
 import { useSubmitMissingInstantTradeSignature } from "../hooks/useSubmitMissingInstantTradeSignature.js";
 import PeachRating from "./PeachRating.jsx";
@@ -332,6 +333,9 @@ export default function OfferDetailPopup({
             const offerIdStr = String(offerId);
             const match = list.find(c =>
               (c.offerId != null && String(c.offerId) === offerIdStr) ||
+              // a trade on a non-VIP Sell Offer: the contract id names the
+              // Sell Offer made at accept, not this one
+              (c.originSellOfferId != null && String(c.originSellOfferId) === offerIdStr) ||
               String(c.id).split("-").includes(offerIdStr)
             );
             if (match) acceptedContract = String(match.id);
@@ -638,20 +642,24 @@ export default function OfferDetailPopup({
           return;
         }
         if (!sellerId || !auth.peachId) throw new Error("Missing buyer or seller id");
-        tradeDetailsFields = await createEncryptedTradeDetails(
-          {
-            buyer: auth.peachId,
-            seller: sellerId,
-            offerId: offer.id,
-            paymentMethod: pmObj.type,
-            amount,
-            price,
-            premium,
-            currency: popupCurrency,
-          },
-          counterpartyKeys,
-          auth.pgpPrivKey,
-        );
+        tradeDetailsFields = {
+          ...(await createEncryptedTradeDetails(
+            {
+              buyer: auth.peachId,
+              seller: sellerId,
+              offerId: offer.id,
+              paymentMethod: pmObj.type,
+              amount,
+              price,
+              premium,
+              currency: popupCurrency,
+            },
+            counterpartyKeys,
+            auth.pgpPrivKey,
+          )),
+          // a non-VIP Sell Offer: our half of the trade's escrow v4
+          ...(await getSellOfferTradeEscrowV4BuyerData(auth, await getSellOfferForEscrow(offer))),
+        };
       }
 
       const v069Base = auth.baseUrl.replace(/\/v1$/, '/v069');
@@ -695,6 +703,24 @@ export default function OfferDetailPopup({
       onToast("Trade request error: " + e.message, "error");
       setTradeLoading(false);
     }
+  }
+
+  // The id and escrow version of a Sell Offer we trade on. The market search
+  // doesn't carry the escrow version: it comes from the full offer
+  // (GET /v069/sellOffer/:id), loaded with the popup or fetched now.
+  async function getSellOfferForEscrow(offer) {
+    const known =
+      offerDetails?.details && String(offerDetails.details.id) === String(offer.id)
+        ? offerDetails.details.escrowVersion
+        : offer._raw?.escrowVersion;
+    if (known !== undefined && known !== null) return { id: offer.id, escrowVersion: known };
+    const v069Base = auth.baseUrl.replace(/\/v1$/, "/v069");
+    const res = await fetchWithSessionCheck(`${v069Base}/sellOffer/${offer.id}`, {
+      headers: { Authorization: `Bearer ${auth.token}` },
+    });
+    const details = res.ok ? await res.json().catch(() => null) : null;
+    if (!details || String(details.id) !== String(offer.id)) throw new Error("Could not load the offer, try again");
+    return { id: offer.id, escrowVersion: details.escrowVersion };
   }
 
   async function executeInstantTrade(offer) {
@@ -752,6 +778,11 @@ export default function OfferDetailPopup({
       console.log("[InstantTrade] encryption done, paymentDataEncrypted:", !!paymentDataEncrypted);
 
       const offerType = offer.type === "bid" ? "buyOffer" : "sellOffer";
+      // a non-VIP Sell Offer: our half of the trade's escrow v4
+      const sellOfferEscrowV4Fields =
+        offerType === "sellOffer"
+          ? await getSellOfferTradeEscrowV4BuyerData(auth, await getSellOfferForEscrow(offer))
+          : {};
 
       const v069Base = auth.baseUrl.replace(/\/v1$/, '/v069');
       const controller = new AbortController();
@@ -774,6 +805,7 @@ export default function OfferDetailPopup({
           // set up from our phone once the contract starts. Instant trades
           // carry no trade details.
           ...(offerType === "buyOffer" ? { escrowVersion: ESCROW_V4_VERSION } : {}),
+          ...sellOfferEscrowV4Fields,
         }),
         signal: controller.signal,
       });

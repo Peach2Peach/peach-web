@@ -44,6 +44,7 @@ import {
   EscrowFundingCard,
   EscrowVerificationCard,
   EscrowV4SetupCard,
+  EscrowMoveCard,
   FundingDeadlinePill,
   WrongAmountFundedCard,
   ActionPanel,
@@ -79,7 +80,13 @@ import {
   verifyBuyOfferContractTradeDetails,
 } from "../../utils/buyOfferTradeDetails.js";
 import { deriveBuyerEscrowV4PubKey } from "../../utils/escrow.js";
-import { isEscrowV4, verifyEscrowV4 } from "../../utils/escrowV4.js";
+import {
+  getOriginSellOfferId,
+  getUnmovedOriginSellOfferId,
+  isEscrowV4,
+  isEscrowV4SellOfferContract,
+  verifyEscrowV4,
+} from "../../utils/escrowV4.js";
 
 // same copy as mobile's i18n error strings
 const TRADE_VERIFICATION_ERRORS = {
@@ -118,6 +125,16 @@ const ESCROW_V4_VERSION = 4;
 
 /** escrowVersion 3: buyer-only escrow of a Buy Offer contract, the seller signs nothing */
 const BUYER_ONLY_ESCROW_VERSION = 3;
+
+/** the escrow v4 fields the screen needs: the non-VIP Sell Offer a trade
+ * comes from, and whether its coins were moved into the trade's escrow */
+const pickEscrowV4Origin = (c) =>
+  c?.escrowV4?.originSellOfferId != null
+    ? {
+        originSellOfferId: c.escrowV4.originSellOfferId,
+        moveTxId: c.escrowV4.moveTxId ?? null,
+      }
+    : null;
 
 // ─── CSS ──────────────────────────────────────────────────────────────────────
 const CSS = `
@@ -670,6 +687,12 @@ export default function TradeExecution() {
     // a contract from a Buy Offer: the escrow holds our own key, and the
     // buyer's declaration and both signatures of the trade details check out
     if (isBuyOfferContract(c)) return verifyBuyOfferContract(c, "seller");
+    // a contract from a non-VIP Sell Offer: the escrow v4, then the trade
+    // details, which name the Sell Offer the buyer saw
+    if (isEscrowV4SellOfferContract(c)) {
+      verifyEscrowV4(c, "seller", { ownPeachId: auth?.peachId });
+      return verifyOriginSellOfferTradeDetails(c);
+    }
 
     // the id from the contract id, not one the server echoes back
     const sellOfferId = getSellOfferIdFromContract(c);
@@ -706,6 +729,44 @@ export default function TradeExecution() {
     });
   }
 
+  // Seller side, on a contract from a non-VIP Sell Offer: the trade details
+  // name that offer (ours, linked to this contract), not the contract's own
+  // Sell Offer made at accept. Mirrors mobile's verifyOriginSellOfferTradeDetails.
+  async function verifyOriginSellOfferTradeDetails(c) {
+    if (c.validateEncryptedTradeDetails !== true) return;
+    const originSellOfferId = String(getOriginSellOfferId(c));
+    const offerRes = await get(`/offer/${originSellOfferId}/details`);
+    const origin = offerRes.ok ? await offerRes.json().catch(() => null) : null;
+    if (
+      !origin ||
+      origin.type !== "ask" ||
+      String(origin.id) !== originSellOfferId ||
+      origin.contractId !== c.id
+    )
+      throw new Error("INVALID_CONTRACT_TRADE_DETAILS");
+    await verifyContractTradeDetails({
+      contract: c,
+      sellOffer: { id: originSellOfferId, instantTradeSignature: origin.instantTradeSignature },
+      sellerPrivKey: auth.pgpPrivKey,
+      expectedOfferId: originSellOfferId,
+    });
+  }
+
+  // Contracts from a non-VIP Sell Offer, either side: the escrow v4 is the
+  // one the seller signed for, with our own key in it (buyer). The trade
+  // details are the seller's to check, before releasing.
+  function verifySellOfferEscrowV4Contract(c, role) {
+    if (!c.escrow) return;
+    if (role === "buyer") {
+      if (!auth?.multisigXpub) throw new Error("MISSING_DATA");
+      verifyEscrowV4(c, role, {
+        ownPublicKey: deriveBuyerEscrowV4PubKey(auth.multisigXpub, c),
+      });
+    } else {
+      verifyEscrowV4(c, role, { ownPeachId: auth?.peachId });
+    }
+  }
+
   // Contracts from a Buy Offer, either side: the same checks the app runs
   // before funding, paying or signing (verifyEscrowV4,
   // verifyBuyOfferContractTradeDetails). Throws an error code on failure.
@@ -732,7 +793,37 @@ export default function TradeExecution() {
     const c = contractRes.ok ? await contractRes.json().catch(() => null) : null;
     if (!c) throw new Error("CONTRACT_NOT_FOUND");
     if (isBuyOfferContract(c)) await verifyBuyOfferContract(c, "buyer");
+    else if (isEscrowV4SellOfferContract(c)) verifySellOfferEscrowV4Contract(c, "buyer");
     return c;
+  }
+
+  // The pending refund of the non-VIP Sell Offer a canceled trade came from,
+  // before its coins were moved: kept on the contract for the "check your
+  // phone" button (type refundEscrow, not refundEscrowContract)
+  async function syncOriginRefundActionId(originSellOfferId) {
+    const res = await get(`/offer/${originSellOfferId}/details`);
+    const body = res.ok ? await res.json().catch(() => null) : null;
+    const id = body?.mobileActionRefundWasTriggered;
+    if (typeof id !== "number") return false;
+    setLiveContract((prev) =>
+      prev?.contract
+        ? { ...prev, contract: { ...prev.contract, originMobileActionRefundWasTriggered: id } }
+        : prev,
+    );
+    return true;
+  }
+
+  // Asks the phone to refund the non-VIP Sell Offer a canceled trade came
+  // from (the offer-level refund, as for any canceled Sell Offer)
+  async function requestOriginSellOfferRefund(originSellOfferId) {
+    const res = await post(`/offer/${originSellOfferId}/refundPendingAction`);
+    if (!res.ok) {
+      const err = await res.json().catch(() => null);
+      throw new Error(err?.error || err?.message || `HTTP ${res.status}`);
+    }
+    savePendingTask(routeId, "refund");
+    setPendingTaskType("refund");
+    await syncOriginRefundActionId(originSellOfferId).catch(() => {});
   }
 
   // Re-fetch the contract and merge the mobileAction* pending-action ids into
@@ -770,6 +861,7 @@ export default function TradeExecution() {
             mobileActionSellerSubmitEscrowV4InfoWasTriggered:
               c.mobileActionSellerSubmitEscrowV4InfoWasTriggered ?? null,
             escrow: c.escrow ?? prev.contract.escrow,
+            escrowV4: pickEscrowV4Origin(c) ?? prev.contract.escrowV4,
           },
         };
       });
@@ -1161,6 +1253,7 @@ export default function TradeExecution() {
                     prev.contract.mobileActionClaimEscrowWasTriggered,
                   mobileActionSellerSubmitEscrowV4InfoWasTriggered:
                     c.mobileActionSellerSubmitEscrowV4InfoWasTriggered ?? null,
+                  escrowV4: pickEscrowV4Origin(c) ?? prev.contract.escrowV4,
                 },
                 cancelationRequested:
                   c.cancelationRequested ?? prev.cancelationRequested,
@@ -1221,6 +1314,26 @@ export default function TradeExecution() {
     paymentDetailsHashMismatch,
     ownPaymentDetails,
   } = scenario;
+  // a trade on a non-VIP Sell Offer canceled before the move: pick up a
+  // refund of that offer already sent to the phone (e.g. after a reload)
+  const unmovedOriginSellOfferId =
+    role === "seller" && status === "refundTxSignatureRequired"
+      ? getUnmovedOriginSellOfferId({ escrowVersion: contract?.escrowVersion, escrowV4: contract?.escrowV4 })
+      : undefined;
+  useEffect(() => {
+    if (unmovedOriginSellOfferId === undefined) return;
+    let cancelled = false;
+    syncOriginRefundActionId(unmovedOriginSellOfferId)
+      .then((isPending) => {
+        if (!cancelled && isPending) setPendingTaskType("refund");
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [unmovedOriginSellOfferId]);
+
   const messages = (() => {
     const base = liveMessages ?? [];
     if (contract?.method !== "revolut") return base;
@@ -1252,7 +1365,9 @@ export default function TradeExecution() {
   // as the app does (TradeInformation): the escrow rebuilt from our own key,
   // and the trade details. Fails closed: hidden until the check passes for the
   // escrow address on screen
-  const isBuyOfferTrade = isBuyOfferContract(contract);
+  // contracts from a non-VIP Sell Offer are escrow v4 too: the buyer checks
+  // the escrow before paying
+  const isBuyOfferTrade = isBuyOfferContract(contract) || isEscrowV4SellOfferContract(contract);
   // escrow v4: the contract waits for the seller's phone to send its part of
   // the escrow; until then there is no address to fund
   const awaitingEscrowV4SellerData =
@@ -1273,6 +1388,7 @@ export default function TradeExecution() {
         const c = res.ok ? await res.json().catch(() => null) : null;
         if (!c) throw new Error("CONTRACT_NOT_FOUND");
         if (isBuyOfferContract(c)) await verifyBuyOfferContract(c, role);
+        else if (isEscrowV4SellOfferContract(c)) verifySellOfferEscrowV4Contract(c, role);
         if (!cancelled) setFundingCheck({ status: "ok", verifiedEscrow: c.escrow ?? null, error: null });
       } catch (e) {
         if (!cancelled) setFundingCheck({ status: "failed", verifiedEscrow: null, error: e.message });
@@ -1480,6 +1596,7 @@ export default function TradeExecution() {
             ratingBuyer: c.ratingBuyer ?? null,
             ratingSeller: c.ratingSeller ?? null,
             buyOffer69Id: c.buyOffer69Id ?? null,
+            escrowV4: pickEscrowV4Origin(c),
             mobileActionPaymentMadeIsEffective:
               c.mobileActionPaymentMadeIsEffective ?? null,
             mobileActionPaymentConfirmedWasTriggered:
@@ -2988,6 +3105,7 @@ export default function TradeExecution() {
                       loading={escrowV4SetupLoading}
                       error={escrowV4SetupError}
                       onCancelTrade={cancelTrade}
+                      isMove={isEscrowV4SellOfferContract(contract)}
                       onRequest={async () => {
                         setEscrowV4SetupError(null);
                         setEscrowV4SetupLoading(true);
@@ -3029,6 +3147,14 @@ export default function TradeExecution() {
                     )}
                   {role === "seller" &&
                     !awaitingEscrowV4SellerData &&
+                    isEscrowV4SellOfferContract(contract) &&
+                    (status === "fundEscrow" ||
+                      status === "createEscrow" ||
+                      status === "waitingForFunding") &&
+                    fundingAddressVerified && <EscrowMoveCard />}
+                  {role === "seller" &&
+                    !awaitingEscrowV4SellerData &&
+                    !isEscrowV4SellOfferContract(contract) &&
                     (status === "fundEscrow" ||
                       status === "createEscrow" ||
                       status === "waitingForFunding") &&
@@ -3387,6 +3513,18 @@ export default function TradeExecution() {
                           } else if (action === "refund_escrow") {
                             setActionError(null);
                             try {
+                              // a trade on a non-VIP Sell Offer canceled
+                              // before the move: the coins are still in that
+                              // offer's escrow, refunded like any Sell Offer's
+                              const freshRes = await get(`/contract/${contract.id}`);
+                              const fresh = freshRes.ok
+                                ? await freshRes.json().catch(() => null)
+                                : null;
+                              const originSellOfferId = getUnmovedOriginSellOfferId(fresh);
+                              if (originSellOfferId !== undefined) {
+                                await requestOriginSellOfferRefund(originSellOfferId);
+                                return;
+                              }
                               const res = await post(
                                 `/contract/${contract.id}/createRefundEscrowContractPendingAction`,
                               );

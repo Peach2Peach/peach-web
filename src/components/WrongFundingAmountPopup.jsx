@@ -2,6 +2,7 @@ import { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import { useApi } from "../hooks/useApi.js";
 import { SatsAmount } from "./BitcoinAmount.jsx";
+import { getAcceptedMoveFee, getSellOfferAmountFromFunding, getSellOfferFundingAmount } from "../utils/moveFee.js";
 
 // Global popup shown the moment a wrong-amount escrow funding is detected on a
 // sell offer (fired by useNotifications via "peach:funding-amount-different").
@@ -83,25 +84,30 @@ export default function WrongFundingAmountPopup({
 
   const [expectedSats, setExpectedSats] = useState(expectedFromEvent ?? null);
   const [fundedSats, setFundedSats] = useState(fundedFromEvent ?? null);
-  const [loading, setLoading] = useState(expectedFromEvent == null || fundedFromEvent == null);
+  const [loading, setLoading] = useState(true);
+  // a non-VIP Sell Offer: funded with its move fee on top of its amount
+  const [moveFee, setMoveFee] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
 
-  // Fill any amounts the detection event didn't carry, from the offer itself.
+  // The amount to fund, from the offer itself (the event may not know the
+  // move fee of a non-VIP Sell Offer), and any funded amount the event didn't carry.
   useEffect(() => {
-    if (expectedSats != null && fundedSats != null) { setLoading(false); return; }
     let cancelled = false;
     (async () => {
       setLoading(true);
       try {
         const [dRes, eRes] = await Promise.all([
-          expectedSats != null ? Promise.resolve(null) : get(`/offer/${offerId}/details`),
+          get(`/offer/${offerId}/details`),
           fundedSats != null ? Promise.resolve(null) : get(`/offer/${offerId}/escrow`),
         ]);
         if (cancelled) return;
         if (dRes?.ok) {
           const d = await dRes.json();
-          if (d?.amount != null) setExpectedSats(d.amount);
+          if (d?.amount != null) {
+            setExpectedSats(getSellOfferFundingAmount(d));
+            setMoveFee(getAcceptedMoveFee(d.moveFee));
+          }
         }
         if (eRes?.ok) {
           const e = await eRes.json();
@@ -191,13 +197,22 @@ export default function WrongFundingAmountPopup({
             </div>
             <div className="wfa-divider" />
             <div className="wfa-row">
-              <span className="wfa-label">Made for</span>
+              <span className="wfa-label">{moveFee > 0 ? "To fund" : "Made for"}</span>
               {loading && expectedSats == null
                 ? <span className="wfa-loading">Loading…</span>
                 : expectedSats != null
                   ? <SatsAmount sats={expectedSats} size="sm" />
                   : <span className="wfa-loading">—</span>}
             </div>
+            {isChoice && moveFee > 0 && fundedSats != null && (
+              <>
+                <div className="wfa-divider" />
+                <div className="wfa-row">
+                  <span className="wfa-label">Sold if you continue</span>
+                  <SatsAmount sats={getSellOfferAmountFromFunding(fundedSats, moveFee)} size="sm" />
+                </div>
+              </>
+            )}
           </div>
 
           {error && <div className="wfa-err">{error}</div>}

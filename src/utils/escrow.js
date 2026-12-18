@@ -65,13 +65,33 @@ export function deriveBuyOfferPubKey(multisigXpub, buyOfferId) {
 }
 
 /**
- * Our own key in an escrow v4 contract, as buyer: the Buy Offer key. The
- * seller's escrow key is fully hardened (m/84'/{coin}'/0'/55'/6'/{buyOfferId}'),
- * so only the phone can derive it.
+ * Derive the buyer's key of a trade on a non-VIP Sell Offer (escrow v4).
+ *
+ * Path: m/84'/{coin}'/0'/55'/11/{sellOfferId}, as in the app's
+ * getSellOfferTradeBuyerWallet. Not the Buy Offer path: Sell Offer and Buy
+ * Offer ids overlap.
+ *
  * @param {string} multisigXpub
- * @param {{ buyOffer69Id?: number|string }} contract
+ * @param {number|string} sellOfferId - the non-VIP Sell Offer's id
+ * @returns {string} Compressed public key as hex (33 bytes)
+ */
+export function deriveSellOfferTradeBuyerPubKey(multisigXpub, sellOfferId) {
+  const id = Number(sellOfferId);
+  if (!Number.isInteger(id) || id <= 0) throw new Error("MISSING_DATA");
+  const node = HDKey.fromExtendedKey(multisigXpub, getVersions(multisigXpub));
+  return toHex(node.deriveChild(11).deriveChild(id).publicKey);
+}
+
+/**
+ * Our own key in an escrow v4 contract, as buyer: the key for the non-VIP
+ * Sell Offer the trade comes from, or the Buy Offer key. The seller's escrow
+ * keys are fully hardened, so only the phone can derive them.
+ * @param {string} multisigXpub
+ * @param {{ buyOffer69Id?: number|string, escrowV4?: { originSellOfferId?: number } }} contract
  */
 export function deriveBuyerEscrowV4PubKey(multisigXpub, contract) {
+  const originSellOfferId = contract?.escrowV4?.originSellOfferId;
+  if (originSellOfferId != null) return deriveSellOfferTradeBuyerPubKey(multisigXpub, originSellOfferId);
   if (contract?.buyOffer69Id == null) throw new Error("MISSING_DATA");
   return deriveBuyOfferPubKey(multisigXpub, contract.buyOffer69Id);
 }

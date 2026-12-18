@@ -4,10 +4,19 @@ import * as bip39 from "@scure/bip39";
 import { secp256k1 } from "@noble/curves/secp256k1.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
-import { deriveBuyOfferPubKey, deriveBuyerEscrowV4PubKey } from "./escrow.js";
+import {
+  deriveBuyOfferPubKey,
+  deriveBuyerEscrowV4PubKey,
+  deriveSellOfferTradeBuyerPubKey,
+} from "./escrow.js";
 import {
   getEscrowV4Address,
+  getEscrowV4SellerDataFromSellOfferMessage,
   getEscrowV4SellerDataMessage,
+  getOriginSellOfferId,
+  getUnmovedOriginSellOfferId,
+  isEscrowV4SellOfferContract,
+  isPreTradeEscrowOffer,
   isWaitingForEscrowV4SellerData,
   verifyEscrowV4,
 } from "./escrowV4.js";
@@ -41,6 +50,37 @@ describe("escrow v4 keys", () => {
       deriveBuyOfferPubKey(multisigXpub, 7),
     );
     expect(() => deriveBuyerEscrowV4PubKey(multisigXpub, {})).toThrow("MISSING_DATA");
+  });
+  it("derives the buyer key of a trade on a non-VIP Sell Offer at 55'/11/<id>", () => {
+    expect(deriveSellOfferTradeBuyerPubKey(multisigXpub, 42)).toBe(
+      toHex(root.derive("m/84'/1'/0'/55'/11/42").publicKey),
+    );
+    expect(() => deriveSellOfferTradeBuyerPubKey(multisigXpub, 0)).toThrow("MISSING_DATA");
+  });
+  it("derives our own key as buyer from the origin Sell Offer when there is one", () => {
+    expect(
+      deriveBuyerEscrowV4PubKey(multisigXpub, { buyOffer69Id: 7, escrowV4: { originSellOfferId: 42 } }),
+    ).toBe(deriveSellOfferTradeBuyerPubKey(multisigXpub, 42));
+  });
+});
+
+describe("non-VIP Sell Offers", () => {
+  it("tells non-VIP Sell Offers and the contracts that come from them", () => {
+    expect(isPreTradeEscrowOffer({ escrowVersion: 5 })).toBe(true);
+    expect(isPreTradeEscrowOffer({ escrowVersion: 2 })).toBe(false);
+    const contract = { escrowVersion: 4, escrowV4: { originSellOfferId: 42 } };
+    expect(getOriginSellOfferId(contract)).toBe(42);
+    expect(isEscrowV4SellOfferContract(contract)).toBe(true);
+    expect(isEscrowV4SellOfferContract({ escrowVersion: 4, escrowV4: {} })).toBe(false);
+    expect(getOriginSellOfferId({ escrowV4: { originSellOfferId: "42" } })).toBe(undefined);
+  });
+  it("knows whether the origin's coins were moved", () => {
+    const contract = { escrowVersion: 4, escrowV4: { originSellOfferId: 42 } };
+    expect(getUnmovedOriginSellOfferId(contract)).toBe(42);
+    expect(
+      getUnmovedOriginSellOfferId({ ...contract, escrowV4: { originSellOfferId: 42, moveTxId: "ee" } }),
+    ).toBe(undefined);
+    expect(getUnmovedOriginSellOfferId({ escrowVersion: 4, escrowV4: {} })).toBe(undefined);
   });
 });
 
@@ -76,6 +116,31 @@ describe("escrow v4 signed messages", () => {
         '"sellerPublicKey":"02bb","sellerLeafPublicKey":"02cc",' +
         '"sellerPublicNonce":"aa","releaseFeeRate":3,' +
         '"returnAddress":"bcrt1qreturn","peachFeeAddress":"bcrt1qfee"}',
+    );
+  });
+});
+
+describe("escrow v4 signed messages of a non-VIP Sell Offer trade", () => {
+  it("builds the seller data message with a fixed key order (server vector)", () => {
+    expect(
+      getEscrowV4SellerDataFromSellOfferMessage({
+        moveTxId: "ee",
+        originSellOfferId: 42,
+        peachFeeAddress: "bcrt1qfee",
+        returnAddress: "bcrt1qreturn",
+        releaseFeeRate: 3,
+        sellerPublicNonce: "aa",
+        sellerLeafPublicKey: "02cc",
+        sellerPublicKey: "02bb",
+        buyerId: "03buyer",
+        contractId: "1-2",
+      }),
+    ).toBe(
+      '{"type":"peachEscrowV4SellerDataFromSellOffer","contractId":"1-2",' +
+        '"buyerId":"03buyer","sellerPublicKey":"02bb","sellerLeafPublicKey":"02cc",' +
+        '"sellerPublicNonce":"aa","releaseFeeRate":3,' +
+        '"returnAddress":"bcrt1qreturn","peachFeeAddress":"bcrt1qfee",' +
+        '"originSellOfferId":42,"moveTxId":"ee"}',
     );
   });
 });
@@ -182,6 +247,59 @@ describe("verifyEscrowV4", () => {
       ),
     ).toThrow("ESCROW_NOT_CREATED");
     expect(() => verifyEscrowV4({ escrow: address }, "buyer", asBuyer)).toThrow("MISSING_DATA");
+  });
+  describe("on a trade on a non-VIP Sell Offer", () => {
+    const fromSellOffer = { originSellOfferId: 42, moveTxId: "ee".repeat(32) };
+    const messageFromSellOffer = (contractId, data) =>
+      getEscrowV4SellerDataFromSellOfferMessage({ contractId, buyerId, ...data });
+    const originEscrowV4 = {
+      ...keys,
+      ...signed,
+      ...fromSellOffer,
+      sellerDataSubmitted: true,
+      sellerDataSignature: signAs(
+        sellerSecret,
+        messageFromSellOffer("1-2", { ...keys, ...signed, ...fromSellOffer }),
+      ),
+    };
+    const originContract = { ...contract, escrowV4: originEscrowV4 };
+
+    it("passes when the seller signed the origin and the move", () => {
+      expect(() => verifyEscrowV4(originContract, "buyer", asBuyer)).not.toThrow();
+      expect(() => verifyEscrowV4(originContract, "seller", asSeller)).not.toThrow();
+    });
+    it("refuses another origin, another move, or the Buy Offer message", () => {
+      for (const changed of [{ originSellOfferId: 43 }, { moveTxId: "ff".repeat(32) }]) {
+        expect(() =>
+          verifyEscrowV4(
+            { ...contract, escrowV4: { ...originEscrowV4, ...changed } },
+            "buyer",
+            asBuyer,
+          ),
+        ).toThrow("INVALID_SELLER_DATA_SIGNATURE");
+      }
+      // signed as a Buy Offer trade: the origin and the move aren't covered
+      expect(() =>
+        verifyEscrowV4(
+          { ...contract, escrowV4: { ...escrowV4, ...fromSellOffer } },
+          "buyer",
+          asBuyer,
+        ),
+      ).toThrow("INVALID_SELLER_DATA_SIGNATURE");
+    });
+    it("refuses seller data without the move, or a malformed origin", () => {
+      const { moveTxId: _moveTxId, ...withoutMove } = originEscrowV4;
+      expect(() => verifyEscrowV4({ ...contract, escrowV4: withoutMove }, "buyer", asBuyer)).toThrow(
+        "ESCROW_NOT_CREATED",
+      );
+      expect(() =>
+        verifyEscrowV4(
+          { ...contract, escrowV4: { ...originEscrowV4, originSellOfferId: "42" } },
+          "buyer",
+          asBuyer,
+        ),
+      ).toThrow("INVALID_ESCROW_V4");
+    });
   });
   it("knows when the contract waits for the seller's phone", () => {
     const waiting = {

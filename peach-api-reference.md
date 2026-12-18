@@ -50,7 +50,6 @@ await fetch(`${v069Base}/selfUser`, {
 | GET | `/user/:userId/status` | useUserStatus (RepeatTraderBadge) | Returns `{ isBlocked: boolean, trades: number, badExperience: boolean }` describing the relationship between the caller and `:userId`. `trades` = number of past trades **between the two users** (not the user's overall trade count). Powers the Repeat Trader badge in market view, profile, trade execution, and matches popup. |
 | GET | `/user/tradingLimit` | settings, trades-dashboard | Own trading limits. |
 | PATCH | `/user` | settings | Update own profile. Used for `payoutAddress`, `refundAddress`, `feeRate` (with signature). |
-| POST | `/user/batching` | settings | Join or leave GroupHug batching program. Body: `{ enableBatching: bool, riskAcknowledged?: bool }`. `riskAcknowledged` must be `true` when `enableBatching` is `false`. |
 | PUT | `/user/:userId/block` | settings | Block a user. |
 | POST | `/contact/report` | settings | Submit abuse report. Body: `{ email, topic, reason, message }`. |
 | GET | `/user/me` | useQRAuth | Fetch own user profile after QR authentication. Returns full profile with `pgpPublicKey`, `id`, etc. Used to verify PGP key match and populate `window.__PEACH_AUTH__`. |
@@ -88,7 +87,7 @@ await fetch(`${v069Base}/selfUser`, {
 | Method | Endpoint | Used in | Description |
 |--------|----------|---------|-------------|
 | GET | `/contracts/summary` | home, trades-dashboard, useNotifications, useUnread | Summaries of own contracts. **Returns historical** (completed, cancelled). Direction: `c.type` = `"bid"` (buy) or `"ask"` (sell). Do NOT use `c.buyer.id` — may be absent. |
-| GET | `/contract/:contractId` | trade-execution | Get full contract details. `buyer` and `seller` are full `PublicUser` objects. `paymentDataEncrypted` and `buyerPaymentDataEncrypted` are PGP-encrypted. |
+| GET | `/contract/:contractId` | trade-execution | Get full contract details. `buyer` and `seller` are full `PublicUser` objects. `paymentDataEncrypted` and `buyerPaymentDataEncrypted` are PGP-encrypted. `mobileActionPaymentMadeIsEffective` (optional int) is the buyer's payment-made pending-action id **only while that action is still effective** — it disappears once the action is overtaken, and the buyer then has to declare the payment again. Use it instead of `mobileActionPaymentMadeWasTriggered`, which stays set for overtaken actions. |
 | POST | `/contract/:id/cancel` | trade-execution | Request contract cancellation. Body: `{ reason }`. |
 | PATCH | `/contract/:id/extendTime` | trade-execution | Extend payment timer by 12 hours (seller action). |
 | GET | `/contract/:id/chat` | trade-execution | Get chat history. Query: `{ page }`. Polled every ~2 seconds. |
@@ -212,7 +211,7 @@ These endpoints exist in the API but are not wired in the web app yet.
 | GET | `/market/price/:pair` | Price for a specific pair | Web uses `/market/prices` (all pairs) instead |
 | GET | `/tx/:txid` | Get transaction data | No blockchain explorer feature |
 | POST | `/tx` | Broadcast raw transaction | Signing stays on mobile |
-| POST | `/offer/search` | Search public offers | Deprecated in favor of v069 browse endpoints when authenticated. Still works as public fallback. **Quirk:** `size` defaults to ~2; pass `size: 50`. |
+| POST | `/offer/search` | Search public offers | **Superseded** by `GET /offer/search/{buy,sell}` — no longer used anywhere. Its `bid` results omit `premium` entirely and come from a stale legacy id space (see below). |
 
 ---
 
@@ -226,10 +225,46 @@ These endpoints exist in the API but are not wired in the web app yet.
 
 ---
 
+## Public Offer Search (unauthenticated market view)
+
+`GET /v1/offer/search/buy` and `GET /v1/offer/search/sell` are the public market
+endpoints used by the logged-out market view. Both return `{ offers, total, remaining }`.
+
+**Named after the offer's own direction, not the viewer's** — inverted from the tab labels:
+
+| Endpoint | Returns | Market tab |
+|---|---|---|
+| `/offer/search/buy` | `type: "bid"` | **Sell BTC** |
+| `/offer/search/sell` | `type: "ask"` | **Buy BTC** |
+
+- **Only `size`, `page`, `minPremium`, `maxPremium` are honoured.** `currency`,
+  `meansOfPayment`, `paymentMethod`, `amount`, `maxAmount` and `sortBy` are silently
+  ignored, as is any unknown param (no 400). Filtering stays client-side.
+- **`size`/`page` are query-string only**, same as the legacy POST. Omitting `size`
+  returns one default page of ~21 offers. Check `remaining` to detect truncation.
+- **Omitting the premium bounds applies a server-side default that hides real offers.**
+  `/search/sell` defaults to `maxPremium=20`, dropping legitimate offers priced 22–35
+  (the platform caps sell premium at 35). `/search/buy` has no such default, but pass
+  both bounds explicitly on both endpoints. The web app uses
+  `?size=500&minPremium=-1000&maxPremium=1000`.
+- **`/search/buy` reads a different id space than the legacy POST search** — ints in the
+  v069 buy-offer range (~19k), not v1 strings (~380k). Zero id overlap, and far fewer
+  offers (150 vs 1009), i.e. the legacy bid results are stale. Coerce with `String(o.id)`.
+- **Payload asymmetry:** `/search/sell` carries `online`, `publishingDate`, `escrow` and
+  `escrows`; `/search/buy` carries none of these — it only returns offers that are
+  currently online, so the web app injects `online: true` for that side.
+- **`/search/buy` returns medals double-JSON-encoded** — `"\"superTrader\""` rather than
+  `"superTrader"`. `/search/sell` does not. `normalizeOffer()` strips one layer of quotes
+  via `decodeMedal()`; remove that shim once the API is fixed.
+- `GET /v1/user/:id` is public and returns the same `user` object shape, if hydration is
+  ever needed again.
+
+---
+
 ## API Quirks & Gotchas
 
 - **`/offers/summary` returns ALL own offers** (active + historical), both `"ask"` and `"bid"`, with `tradeStatus`, `unreadMessages` (hidden when 0), and `totalTradeRequests`. It lacks `returnAddress` — that's the only reason `/v069/user/{id}/offers` still exists in the codebase (offer-creation). **`/contracts/summary`** — historical-status claim unverified; treat with care.
-- **`POST /offer/search` `size` defaults to ~2** — always pass `size: 50` for full results.
+- **`POST /offer/search` (superseded — see Public Offer Search above) pagination is query-string only** — `size` and `page` in the JSON body are silently ignored, and the response falls back to one default page of ~21 offers. Pass them in the URL: `POST /offer/search?size=500`. The response includes `{ offers, total, remaining }`; check `remaining` to know if you truncated. No server-side cap observed (mainnet, 884 bids returned with `size=1000`).
 - **v069 offer IDs are numbers, v1 IDs are strings** — always coerce with `String(o.id)` when normalizing.
 - **v069 buy offers use `amountSats`**, sell offers use `amount`** — different field names for the same concept.
 - **`/contract/:id` does not return `refunded` or `newTradeId` fields** — the trades dashboard writes these to sessionStorage as a bridge for the trade execution screen.
@@ -261,4 +296,4 @@ This file contains a hardcoded regtest token and a standalone `PEACH_API` object
 
 ---
 
-*Last updated: 2026-04-16 — audited against actual codebase API calls*
+*Last updated: 2026-08-26 — audited against actual codebase API calls*
