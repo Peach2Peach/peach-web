@@ -17,6 +17,7 @@ import {
   getUnmovedOriginSellOfferId,
   isEscrowV4SellOfferContract,
   isPreTradeEscrowOffer,
+  isVipSellOffer,
   isWaitingForEscrowV4SellerData,
   verifyEscrowV4,
 } from "./escrowV4.js";
@@ -73,6 +74,13 @@ describe("non-VIP Sell Offers", () => {
     expect(isEscrowV4SellOfferContract(contract)).toBe(true);
     expect(isEscrowV4SellOfferContract({ escrowVersion: 4, escrowV4: {} })).toBe(false);
     expect(getOriginSellOfferId({ escrowV4: { originSellOfferId: "42" } })).toBe(undefined);
+  });
+  it("tells VIP Sell Offers", () => {
+    expect(isVipSellOffer({ escrowVersion: 2 })).toBe(true);
+    expect(isVipSellOffer({ escrowVersion: 5 })).toBe(false);
+    expect(isVipSellOffer({ escrowVersion: 4 })).toBe(false);
+    expect(isVipSellOffer({})).toBe(false);
+    expect(isVipSellOffer(null)).toBe(false);
   });
   it("knows whether the origin's coins were moved", () => {
     const contract = { escrowVersion: 4, escrowV4: { originSellOfferId: 42 } };

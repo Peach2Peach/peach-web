@@ -26,6 +26,8 @@ import { isValidPeachUserSignature } from "./pgpKeyProof.js";
 export const ESCROW_V4_VERSION = 4;
 /** a non-VIP Sell Offer: its escrow is moved into an escrow v4 when a trade starts */
 export const PRE_TRADE_ESCROW_VERSION = 5;
+/** a VIP Sell Offer: traded on its own single-sig escrow, which only the seller controls */
+export const VIP_SELL_OFFER_ESCROW_VERSION = 2;
 const SECRET_BYTES = 20;
 const REGTEST_NETWORK = { ...TEST_NETWORK, bech32: "bcrt" };
 
@@ -35,6 +37,10 @@ export const isEscrowV4 = (offerOrContract) =>
 /** a non-VIP Sell Offer (escrowVersion 5) */
 export const isPreTradeEscrowOffer = (offer) =>
   Number(offer?.escrowVersion) === PRE_TRADE_ESCROW_VERSION;
+
+/** a VIP Sell Offer (escrowVersion 2) */
+export const isVipSellOffer = (offer) =>
+  Number(offer?.escrowVersion) === VIP_SELL_OFFER_ESCROW_VERSION;
 
 /**
  * The non-VIP Sell Offer an escrow v4 contract comes from, if any. The keys of

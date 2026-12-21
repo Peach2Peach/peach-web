@@ -25,7 +25,7 @@ import {
 import { fmtFiat, hasPrice, satsToFiatRaw, PRICE_PLACEHOLDER } from "../utils/format.js";
 import { createEncryptedTradeDetails, getOfferPrice } from "../utils/tradeDetails.js";
 import { createBuyOfferTradeDetails } from "../utils/buyOfferTradeDetails.js";
-import { ESCROW_V4_VERSION } from "../utils/escrowV4.js";
+import { ESCROW_V4_VERSION, isVipSellOffer } from "../utils/escrowV4.js";
 import { getSellOfferTradeEscrowV4BuyerData } from "../utils/sellOfferTradeEscrowV4.js";
 import { getProvenPgpPublicKeys } from "../utils/pgpKeyProof.js";
 import { useSubmitMissingInstantTradeSignature } from "../hooks/useSubmitMissingInstantTradeSignature.js";
@@ -35,7 +35,7 @@ import RepeatTraderBadge from "./RepeatTraderBadge.jsx";
 import MobilePendingButton from "./MobilePendingButton.jsx";
 import RequestedOfferPopup from "./RequestedOfferPopup.jsx";
 import { BadgesInfoPopup } from "./InfoPopup.jsx";
-import TradingConditionsBanner from "./TradingConditionsUpdate.jsx";
+import VipSellerBanner from "./VipSellerBanner.jsx";
 import { methodDisplayName } from "../data/paymentMethodMeta.js";
 import { AddPMFlow, methodLabel, normalizeApiPaymentMethods } from "./AddPMFlow.jsx";
 
@@ -705,14 +705,18 @@ export default function OfferDetailPopup({
     }
   }
 
-  // The id and escrow version of a Sell Offer we trade on. The market search
-  // doesn't carry the escrow version: it comes from the full offer
-  // (GET /v069/sellOffer/:id), loaded with the popup or fetched now.
+  // The escrow version of a Sell Offer, if already loaded. The market search
+  // doesn't carry it: it comes with the full offer (GET /v069/sellOffer/:id).
+  function getLoadedEscrowVersion(offer) {
+    return offerDetails?.details && String(offerDetails.details.id) === String(offer.id)
+      ? offerDetails.details.escrowVersion
+      : offer._raw?.escrowVersion;
+  }
+
+  // The id and escrow version of a Sell Offer we trade on: the version loaded
+  // with the popup, or fetched now.
   async function getSellOfferForEscrow(offer) {
-    const known =
-      offerDetails?.details && String(offerDetails.details.id) === String(offer.id)
-        ? offerDetails.details.escrowVersion
-        : offer._raw?.escrowVersion;
+    const known = getLoadedEscrowVersion(offer);
     if (known !== undefined && known !== null) return { id: offer.id, escrowVersion: known };
     const v069Base = auth.baseUrl.replace(/\/v1$/, "/v069");
     const res = await fetchWithSessionCheck(`${v069Base}/sellOffer/${offer.id}`, {
@@ -1260,11 +1264,12 @@ export default function OfferDetailPopup({
             </>
           )}
 
-          {/* Temporary trading-conditions notice when requesting a trade on
-              someone else's sell offer, whose escrow is single-sig. Buy
-              offers use the MuSig2 escrow with dispute leaves, so no notice. */}
-          {!isOwn && offer.type === "ask" && (
-            <TradingConditionsBanner style={{marginTop:16}} side="buyer" />
+          {/* Someone else's VIP sell offer: its escrow is single-sig. Every
+              other trade uses the MuSig2 escrow with dispute leaves, so no
+              notice. The market search doesn't carry the escrow version, so
+              this appears once the full offer is loaded. */}
+          {!isOwn && offer.type === "ask" && isVipSellOffer({ escrowVersion: getLoadedEscrowVersion(offer) }) && (
+            <VipSellerBanner style={{marginTop:16}} />
           )}
 
         </div>
