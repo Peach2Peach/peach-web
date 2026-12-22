@@ -135,8 +135,6 @@ const css = `
   .profile-strip-stat{display:inline-flex;align-items:center;gap:4px;font-size:.82rem;font-weight:600;color:var(--black-75)}
   .profile-strip-sep{color:var(--black-25);font-size:.82rem}
   .profile-strip-badges{display:inline-flex;gap:4px;font-size:.95rem;cursor:pointer}
-  .profile-strip-link{font-size:.82rem;font-weight:600;color:var(--black-65);cursor:pointer}
-  .profile-strip-link:hover{color:var(--primary)}
   .profile-strip-disputes{position:relative;display:inline-flex}
   .profile-strip-disputes-toggle{cursor:pointer}
   .profile-strip-caret{font-size:.7rem;margin-left:1px}
@@ -327,7 +325,7 @@ export default function PeachHome() {
   // AppLayout owns Topbar/SideNav state (avatar menu, mobile drawer, currency).
   // Home only needs auth/isLoggedIn for profile + attention-strip, and
   // handleLogin for the logged-out CTA buttons.
-  const { auth, isLoggedIn, handleLogin, blockedUsers } = useAuth();
+  const { auth, isLoggedIn, handleLogin } = useAuth();
   const { get } = useApi();
   const { allPrices } = useCurrency();
   const liveProfile = auth?.profile ?? null;
@@ -644,7 +642,7 @@ export default function PeachHome() {
                         onClick={() => setDisputesOpen(o => !o)}
                         title="View active disputes"
                       >
-                        {user.disputesTotal} {user.disputesTotal === 1 ? "dispute" : "disputes"}
+                        {user.disputesTotal} active disputes
                         <span className="profile-strip-caret">{disputesOpen ? "▴" : "▾"}</span>
                       </span>
                       {disputesOpen && (
@@ -663,7 +661,7 @@ export default function PeachHome() {
                     </span>
                   ) : (
                     <span className="profile-strip-stat" style={{color: "var(--success)"}}>
-                      0 disputes
+                      0 active disputes
                     </span>
                   )}
                   {user.badges.length > 0 && (
@@ -676,13 +674,6 @@ export default function PeachHome() {
                       </span>
                     </>
                   )}
-                  <span className="profile-strip-sep">·</span>
-                  <span
-                    className="profile-strip-link"
-                    onClick={() => navigate("/settings", { state: { openSection: "block-users" } })}
-                  >
-                    {blockedUsers?.count ?? 0} blocked
-                  </span>
                 </div>
               </div>
             )}
