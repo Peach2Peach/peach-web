@@ -2043,6 +2043,9 @@ export default function TradeExecution() {
         {counterparty.badges?.includes("fast") && (
           <span className="badge-fast" style={{cursor:"pointer"}} onClick={() => setBadgesHelpOpen(true)}>⚡ Fast</span>
         )}
+        {counterparty.badges?.includes("vipSeller") && (
+          <span className="badge-fast" style={{cursor:"pointer"}} onClick={() => setBadgesHelpOpen(true)}>🛡️ VIP seller</span>
+        )}
         <RepeatTraderBadge userId={counterparty.id} />
       </div>
     </div>

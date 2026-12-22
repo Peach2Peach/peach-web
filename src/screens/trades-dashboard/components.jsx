@@ -276,6 +276,7 @@ export function TradeCard({ trade, onSelect, layout = "grid" }) {
                   <div style={{ display:"flex", gap:5, flexWrap:"wrap", marginTop:2 }}>
                     {trade.counterparty.badges.includes("supertrader") && <Badge label="supertrader" icon="☆"/>}
                     {trade.counterparty.badges.includes("fast") && <Badge label="fast" icon="⚡"/>}
+                    {trade.counterparty.badges.includes("vipSeller") && <Badge label="VIP seller" icon="🛡️"/>}
                   </div>
                 )}
               </div>

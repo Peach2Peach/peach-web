@@ -166,6 +166,7 @@ export function RepCell({ offer }) {
           <div className="badges-row">
             {offer.badges.includes("supertrader") && <span className="badge badge-super" style={badgeStyle} onClick={onBadgeClick}>🏆 Super</span>}
             {offer.badges.includes("fast")        && <span className="badge badge-fast"  style={badgeStyle} onClick={onBadgeClick}>⚡ Fast</span>}
+            {offer.badges.includes("vipSeller")   && <span className="badge badge-fast"  style={badgeStyle} onClick={onBadgeClick}>🛡️ VIP seller</span>}
           </div>
         )}
         {helpOpen && <BadgesInfoPopup onClose={() => setHelpOpen(false)} />}
@@ -186,6 +187,7 @@ export function RepCell({ offer }) {
             <div className="badges-row">
               {offer.badges.includes("supertrader") && <span className="badge badge-super" style={badgeStyle} onClick={onBadgeClick}>🏆 Super</span>}
               {offer.badges.includes("fast")        && <span className="badge badge-fast"  style={badgeStyle} onClick={onBadgeClick}>⚡ Fast</span>}
+              {offer.badges.includes("vipSeller")   && <span className="badge badge-fast"  style={badgeStyle} onClick={onBadgeClick}>🛡️ VIP seller</span>}
             </div>
           )}
         </div>

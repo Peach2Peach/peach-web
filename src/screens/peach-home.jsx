@@ -671,6 +671,7 @@ export default function PeachHome() {
                         {user.badges.includes("superTrader") && <span>★</span>}
                         {user.badges.includes("fastTrader") && <span>⚡</span>}
                         {user.badges.includes("ambassador") && <span>🏅</span>}
+                        {user.badges.includes("vipSeller") && <span>🛡️</span>}
                       </span>
                     </>
                   )}
