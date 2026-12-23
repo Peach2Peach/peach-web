@@ -1,5 +1,5 @@
 /**
- * Escrow v4: the escrow of a trade on a Buy Offer.
+ * Escrow v4: the escrow of a trade on a Buy Offer, or on a non-VIP Sell Offer.
  *
  *   internal key  MuSig2(buyer, seller)
  *   leaf "buyer"  OP_HASH160 <h(sellerSecret)> OP_EQUALVERIFY <buyer>  OP_CHECKSIG
@@ -24,11 +24,48 @@ import { encryptForPublicKey, signPGPMessage } from "./pgp.js";
 import { isValidPeachUserSignature } from "./pgpKeyProof.js";
 
 export const ESCROW_V4_VERSION = 4;
+/** a non-VIP Sell Offer: its escrow is moved into an escrow v4 when a trade starts */
+export const PRE_TRADE_ESCROW_VERSION = 5;
+/** a VIP Sell Offer: traded on its own single-sig escrow, which only the seller controls */
+export const VIP_SELL_OFFER_ESCROW_VERSION = 2;
 const SECRET_BYTES = 20;
 const REGTEST_NETWORK = { ...TEST_NETWORK, bech32: "bcrt" };
 
 export const isEscrowV4 = (offerOrContract) =>
   Number(offerOrContract?.escrowVersion) === ESCROW_V4_VERSION;
+
+/** a non-VIP Sell Offer (escrowVersion 5) */
+export const isPreTradeEscrowOffer = (offer) =>
+  Number(offer?.escrowVersion) === PRE_TRADE_ESCROW_VERSION;
+
+/** a VIP Sell Offer (escrowVersion 2) */
+export const isVipSellOffer = (offer) =>
+  Number(offer?.escrowVersion) === VIP_SELL_OFFER_ESCROW_VERSION;
+
+/**
+ * The non-VIP Sell Offer an escrow v4 contract comes from, if any. The keys of
+ * both traders are derived from its id.
+ * @returns {number|undefined}
+ */
+export const getOriginSellOfferId = (contract) => {
+  const id = contract?.escrowV4?.originSellOfferId;
+  return typeof id === "number" && Number.isInteger(id) && id > 0 ? id : undefined;
+};
+
+/** an escrow v4 contract that comes from a non-VIP Sell Offer */
+export const isEscrowV4SellOfferContract = (contract) =>
+  isEscrowV4(contract) && getOriginSellOfferId(contract) !== undefined;
+
+/**
+ * On a trade on a non-VIP Sell Offer, the Origin Sell Offer while its coins
+ * are still in its own escrow (the seller's phone didn't move them yet): that
+ * is the escrow to refund when the trade is canceled.
+ * @returns {number|undefined}
+ */
+export const getUnmovedOriginSellOfferId = (contract) =>
+  isEscrowV4SellOfferContract(contract) && !contract.escrowV4.moveTxId
+    ? getOriginSellOfferId(contract)
+    : undefined;
 
 const toHex = (bytes) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 const fromHex = (hex) => {
@@ -99,6 +136,26 @@ export const getEscrowV4SellerDataMessage = (data) =>
     peachFeeAddress: data.peachFeeAddress,
   });
 
+/**
+ * The same, on a trade on a non-VIP Sell Offer: it also names the Sell Offer
+ * the seller's keys come from and the move of its escrow. Same as the server
+ * and the apps.
+ */
+export const getEscrowV4SellerDataFromSellOfferMessage = (data) =>
+  JSON.stringify({
+    type: "peachEscrowV4SellerDataFromSellOffer",
+    contractId: data.contractId,
+    buyerId: data.buyerId,
+    sellerPublicKey: data.sellerPublicKey,
+    sellerLeafPublicKey: data.sellerLeafPublicKey,
+    sellerPublicNonce: data.sellerPublicNonce,
+    releaseFeeRate: data.releaseFeeRate,
+    returnAddress: data.returnAddress,
+    peachFeeAddress: data.peachFeeAddress,
+    originSellOfferId: data.originSellOfferId,
+    moveTxId: data.moveTxId,
+  });
+
 /** true while the contract waits for the seller's phone to send the escrow data */
 export const isWaitingForEscrowV4SellerData = (contract) =>
   isEscrowV4(contract) &&
@@ -112,6 +169,9 @@ export const isWaitingForEscrowV4SellerData = (contract) =>
  * signed with their Peach ID key (keys, nonce, return address, release fee rate,
  * Peach fee address). Has to pass before the seller funds, the buyer pays, or
  * anyone signs.
+ *
+ * On a trade on a non-VIP Sell Offer, the seller also signed the Sell Offer
+ * the keys come from and the move of its escrow.
  *
  * As buyer, our own key must be in our own place (derived from multisigXpub).
  * As seller, we can't derive our keys here (fully hardened, phone only): our
@@ -137,7 +197,11 @@ export function verifyEscrowV4(contract, role, { ownPublicKey, ownPeachId } = {}
     releaseFeeRate,
     peachFeeAddress,
     sellerDataSignature,
+    moveTxId,
   } = keys;
+  const originSellOfferId = getOriginSellOfferId(contract);
+  const isFromSellOffer = keys.originSellOfferId !== undefined && keys.originSellOfferId !== null;
+  if (isFromSellOffer && originSellOfferId === undefined) throw new Error("INVALID_ESCROW_V4");
   if (
     !keys.sellerDataSubmitted ||
     !sellerPublicKey ||
@@ -147,14 +211,15 @@ export function verifyEscrowV4(contract, role, { ownPublicKey, ownPeachId } = {}
     !returnAddress ||
     !releaseFeeRate ||
     !peachFeeAddress ||
-    !sellerDataSignature
+    !sellerDataSignature ||
+    (isFromSellOffer && !moveTxId)
   )
     throw new Error("ESCROW_NOT_CREATED");
 
   const buyerId = contract.buyer?.id;
   const sellerId = contract.seller?.id;
   if (!buyerId || !sellerId) throw new Error("MISSING_DATA");
-  const message = getEscrowV4SellerDataMessage({
+  const sellerData = {
     contractId: contract.id,
     buyerId,
     sellerPublicKey,
@@ -163,7 +228,10 @@ export function verifyEscrowV4(contract, role, { ownPublicKey, ownPeachId } = {}
     releaseFeeRate,
     returnAddress,
     peachFeeAddress,
-  });
+  };
+  const message = isFromSellOffer
+    ? getEscrowV4SellerDataFromSellOfferMessage({ ...sellerData, originSellOfferId, moveTxId })
+    : getEscrowV4SellerDataMessage(sellerData);
   if (!isValidPeachUserSignature(message, sellerId, sellerDataSignature))
     throw new Error("INVALID_SELLER_DATA_SIGNATURE");
 

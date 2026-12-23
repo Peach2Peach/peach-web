@@ -25,7 +25,8 @@ import {
 import { fmtFiat, hasPrice, satsToFiatRaw, PRICE_PLACEHOLDER } from "../utils/format.js";
 import { createEncryptedTradeDetails, getOfferPrice } from "../utils/tradeDetails.js";
 import { createBuyOfferTradeDetails } from "../utils/buyOfferTradeDetails.js";
-import { ESCROW_V4_VERSION } from "../utils/escrowV4.js";
+import { ESCROW_V4_VERSION, isVipSellOffer } from "../utils/escrowV4.js";
+import { getSellOfferTradeEscrowV4BuyerData } from "../utils/sellOfferTradeEscrowV4.js";
 import { getProvenPgpPublicKeys } from "../utils/pgpKeyProof.js";
 import { useSubmitMissingInstantTradeSignature } from "../hooks/useSubmitMissingInstantTradeSignature.js";
 import PeachRating from "./PeachRating.jsx";
@@ -34,7 +35,7 @@ import RepeatTraderBadge from "./RepeatTraderBadge.jsx";
 import MobilePendingButton from "./MobilePendingButton.jsx";
 import RequestedOfferPopup from "./RequestedOfferPopup.jsx";
 import { BadgesInfoPopup } from "./InfoPopup.jsx";
-import TradingConditionsBanner from "./TradingConditionsUpdate.jsx";
+import VipSellerBanner from "./VipSellerBanner.jsx";
 import { methodDisplayName } from "../data/paymentMethodMeta.js";
 import { AddPMFlow, methodLabel, normalizeApiPaymentMethods } from "./AddPMFlow.jsx";
 
@@ -332,6 +333,9 @@ export default function OfferDetailPopup({
             const offerIdStr = String(offerId);
             const match = list.find(c =>
               (c.offerId != null && String(c.offerId) === offerIdStr) ||
+              // a trade on a non-VIP Sell Offer: the contract id names the
+              // Sell Offer made at accept, not this one
+              (c.originSellOfferId != null && String(c.originSellOfferId) === offerIdStr) ||
               String(c.id).split("-").includes(offerIdStr)
             );
             if (match) acceptedContract = String(match.id);
@@ -638,20 +642,24 @@ export default function OfferDetailPopup({
           return;
         }
         if (!sellerId || !auth.peachId) throw new Error("Missing buyer or seller id");
-        tradeDetailsFields = await createEncryptedTradeDetails(
-          {
-            buyer: auth.peachId,
-            seller: sellerId,
-            offerId: offer.id,
-            paymentMethod: pmObj.type,
-            amount,
-            price,
-            premium,
-            currency: popupCurrency,
-          },
-          counterpartyKeys,
-          auth.pgpPrivKey,
-        );
+        tradeDetailsFields = {
+          ...(await createEncryptedTradeDetails(
+            {
+              buyer: auth.peachId,
+              seller: sellerId,
+              offerId: offer.id,
+              paymentMethod: pmObj.type,
+              amount,
+              price,
+              premium,
+              currency: popupCurrency,
+            },
+            counterpartyKeys,
+            auth.pgpPrivKey,
+          )),
+          // a non-VIP Sell Offer: our half of the trade's escrow v4
+          ...(await getSellOfferTradeEscrowV4BuyerData(auth, await getSellOfferForEscrow(offer))),
+        };
       }
 
       const v069Base = auth.baseUrl.replace(/\/v1$/, '/v069');
@@ -695,6 +703,28 @@ export default function OfferDetailPopup({
       onToast("Trade request error: " + e.message, "error");
       setTradeLoading(false);
     }
+  }
+
+  // The escrow version of a Sell Offer, if already loaded. The market search
+  // doesn't carry it: it comes with the full offer (GET /v069/sellOffer/:id).
+  function getLoadedEscrowVersion(offer) {
+    return offerDetails?.details && String(offerDetails.details.id) === String(offer.id)
+      ? offerDetails.details.escrowVersion
+      : offer._raw?.escrowVersion;
+  }
+
+  // The id and escrow version of a Sell Offer we trade on: the version loaded
+  // with the popup, or fetched now.
+  async function getSellOfferForEscrow(offer) {
+    const known = getLoadedEscrowVersion(offer);
+    if (known !== undefined && known !== null) return { id: offer.id, escrowVersion: known };
+    const v069Base = auth.baseUrl.replace(/\/v1$/, "/v069");
+    const res = await fetchWithSessionCheck(`${v069Base}/sellOffer/${offer.id}`, {
+      headers: { Authorization: `Bearer ${auth.token}` },
+    });
+    const details = res.ok ? await res.json().catch(() => null) : null;
+    if (!details || String(details.id) !== String(offer.id)) throw new Error("Could not load the offer, try again");
+    return { id: offer.id, escrowVersion: details.escrowVersion };
   }
 
   async function executeInstantTrade(offer) {
@@ -752,6 +782,11 @@ export default function OfferDetailPopup({
       console.log("[InstantTrade] encryption done, paymentDataEncrypted:", !!paymentDataEncrypted);
 
       const offerType = offer.type === "bid" ? "buyOffer" : "sellOffer";
+      // a non-VIP Sell Offer: our half of the trade's escrow v4
+      const sellOfferEscrowV4Fields =
+        offerType === "sellOffer"
+          ? await getSellOfferTradeEscrowV4BuyerData(auth, await getSellOfferForEscrow(offer))
+          : {};
 
       const v069Base = auth.baseUrl.replace(/\/v1$/, '/v069');
       const controller = new AbortController();
@@ -774,6 +809,7 @@ export default function OfferDetailPopup({
           // set up from our phone once the contract starts. Instant trades
           // carry no trade details.
           ...(offerType === "buyOffer" ? { escrowVersion: ESCROW_V4_VERSION } : {}),
+          ...sellOfferEscrowV4Fields,
         }),
         signal: controller.signal,
       });
@@ -1228,11 +1264,12 @@ export default function OfferDetailPopup({
             </>
           )}
 
-          {/* Temporary trading-conditions notice when requesting a trade on
-              someone else's sell offer, whose escrow is single-sig. Buy
-              offers use the MuSig2 escrow with dispute leaves, so no notice. */}
-          {!isOwn && offer.type === "ask" && (
-            <TradingConditionsBanner style={{marginTop:16}} side="buyer" />
+          {/* Someone else's VIP sell offer: its escrow is single-sig. Every
+              other trade uses the MuSig2 escrow with dispute leaves, so no
+              notice. The market search doesn't carry the escrow version, so
+              this appears once the full offer is loaded. */}
+          {!isOwn && offer.type === "ask" && isVipSellOffer({ escrowVersion: getLoadedEscrowVersion(offer) }) && (
+            <VipSellerBanner style={{marginTop:16}} />
           )}
 
         </div>

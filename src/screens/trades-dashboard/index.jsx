@@ -65,6 +65,7 @@ import { canCreateOffers } from "../../utils/offerCreationGate.js";
 import { useSubmitMissingInstantTradeSignature } from "../../hooks/useSubmitMissingInstantTradeSignature.js";
 import { countersignEncryptedTradeDetails, InvalidTradeDetailsError } from "../../utils/tradeDetails.js";
 import { decryptSymmetricKey, getProvenPgpPublicKeys } from "../../utils/pgpKeyProof.js";
+import { getAcceptedMoveFee, getSellOfferAmountFromFunding, getSellOfferFundingAmount } from "../../utils/moveFee.js";
 
 // ─── CSS ──────────────────────────────────────────────────────────────────────
 const CSS = `
@@ -3404,11 +3405,11 @@ export default function TradesDashboard() {
                             margin: "12px 0 4px",
                           }}
                         >
-                          <SatsAmount sats={o.amount} fontSize="1.4rem" />
+                          <SatsAmount sats={getSellOfferFundingAmount({ amount: o.amount, moveFee: offerDetails?.moveFee })} fontSize="1.4rem" />
                           <span
                             onClick={() => {
                               navigator.clipboard
-                                .writeText(String(o.amount))
+                                .writeText(String(getSellOfferFundingAmount({ amount: o.amount, moveFee: offerDetails?.moveFee })))
                                 .catch(() => {});
                               setOdCopiedAmt(true);
                               setTimeout(() => setOdCopiedAmt(false), 2000);
@@ -3432,6 +3433,19 @@ export default function TradesDashboard() {
                             )}
                           </span>
                         </div>
+                        {getAcceptedMoveFee(offerDetails?.moveFee) > 0 && (
+                          <div
+                            style={{
+                              fontSize: ".74rem",
+                              color: "var(--black-65)",
+                              textAlign: "center",
+                              lineHeight: 1.5,
+                            }}
+                          >
+                            Extra {getAcceptedMoveFee(offerDetails.moveFee).toLocaleString("en-US")} sats
+                            are required for the network fee when the trade starts.
+                          </div>
+                        )}
 
                         <div
                           style={{
@@ -3451,7 +3465,7 @@ export default function TradesDashboard() {
                             <QRCodeSVG
                               value={
                                 odQrWithAmount
-                                  ? `bitcoin:${odEscrowAddress}?amount=${(o.amount / 1e8).toFixed(8)}`
+                                  ? `bitcoin:${odEscrowAddress}?amount=${(getSellOfferFundingAmount({ amount: o.amount, moveFee: offerDetails?.moveFee }) / 1e8).toFixed(8)}`
                                   : odEscrowAddress
                               }
                               size={128}
@@ -3851,6 +3865,16 @@ export default function TradesDashboard() {
                             0,
                           )
                         : null;
+                      // a non-VIP Sell Offer: funded with its move fee on
+                      // top of its amount, which continuing takes off
+                      const expectedFunding = getSellOfferFundingAmount({
+                        amount: o.amount,
+                        moveFee: offerDetails?.moveFee,
+                      });
+                      const continueAmount =
+                        actualFunded != null
+                          ? getSellOfferAmountFromFunding(actualFunded, offerDetails?.moveFee)
+                          : null;
                       if (odRefundActionId) {
                         return (
                           <MobilePendingButton
@@ -3877,13 +3901,13 @@ export default function TradesDashboard() {
                             </strong>{" "}
                             sats, but the sell offer was created for{" "}
                             <strong>
-                              {o.amount.toLocaleString("en-US")}
+                              {expectedFunding.toLocaleString("en-US")}
                             </strong>{" "}
                             sats. Do you want to continue with the sell offer
                             with{" "}
                             <strong>
-                              {actualFunded != null
-                                ? actualFunded.toLocaleString("en-US")
+                              {continueAmount != null
+                                ? continueAmount.toLocaleString("en-US")
                                 : "…"}
                             </strong>{" "}
                             sats, or do you want to be refunded?

@@ -53,8 +53,8 @@ docker build \
   -t peach-web .
 
 # Run
-docker run --rm -p 8080:80 -d peach-web
-# → http://localhost:8080
+docker run -d --name peach-web --restart unless-stopped -p 127.0.0.1:8080:80 peach-web
+# → http://127.0.0.1:8080
 ```
 
 Or via Docker Compose (reads `VITE_API_URL` and `VITE_BITCOIN_NETWORK` from your shell or a `.env` file):

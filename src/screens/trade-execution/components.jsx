@@ -1769,14 +1769,16 @@ export function EscrowVerificationCard({ status, error, onRetry, onCancelTrade }
 // the phone makes it (the escrow key is fully hardened, the MuSig2 nonce never
 // leaves the phone), so the web asks the phone to send it, like the other
 // mobile actions. The funding card replaces this one once the escrow exists.
-export function EscrowV4SetupCard({ actionId, loading, error, onRequest, onCancelTrade }) {
+// On a trade on a non-VIP Sell Offer (`isMove`), the phone also moves the
+// offer's funded escrow into the trade's escrow: there is nothing to fund.
+export function EscrowV4SetupCard({ actionId, loading, error, onRequest, onCancelTrade, isMove = false }) {
   const [showCancelConfirm, setShowCancelConfirm] = useState(false);
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
       <div style={{ fontSize: ".82rem", color: "var(--black-65)", lineHeight: 1.5 }}>
-        Your trade has started. Set up the escrow from your Peach mobile app:
-        your escrow keys are created and kept on your phone. The escrow address
-        to fund appears here once it is done.
+        {isMove
+          ? "Your trade has started. Move your sats into the trade's escrow from your Peach mobile app: your escrow keys are created and kept on your phone, and the sats you funded your offer with are sent there."
+          : "Your trade has started. Set up the escrow from your Peach mobile app: your escrow keys are created and kept on your phone. The escrow address to fund appears here once it is done."}
       </div>
       {actionId ? (
         <MobilePendingButton
@@ -1802,7 +1804,11 @@ export function EscrowV4SetupCard({ actionId, loading, error, onRequest, onCance
             opacity: loading ? 0.6 : 1,
           }}
         >
-          {loading ? "Sending request…" : "Set up escrow in mobile app"}
+          {loading
+            ? "Sending request…"
+            : isMove
+              ? "Move sats in mobile app"
+              : "Set up escrow in mobile app"}
         </button>
       )}
       {error && (
@@ -1839,6 +1845,19 @@ export function EscrowV4SetupCard({ actionId, loading, error, onRequest, onCance
           onCancel={() => setShowCancelConfirm(false)}
         />
       )}
+    </div>
+  );
+}
+
+// ─── ESCROW MOVE CARD (Seller) ───────────────────────────────────────────────
+// A trade on a non-VIP Sell Offer, once the phone sent the move: the sats go
+// from the offer's escrow to the trade's escrow on their own. Never shows an
+// address to fund.
+export function EscrowMoveCard() {
+  return (
+    <div style={{ fontSize: ".82rem", color: "var(--black-65)", lineHeight: 1.5 }}>
+      Your sats are being moved into the trade's escrow. Nothing to send: this
+      updates once the transaction is seen on the network.
     </div>
   );
 }
@@ -3415,11 +3434,22 @@ export function ActionPanel({
             {status === "refundTxSignatureRequired" && role === "seller" && (
               <>
                 {pendingTask === "refund" ? (
-                  <PendingBtn
-                    label="Confirm refund in mobile app"
-                    type="refundEscrowContract"
-                    actionId={scenario.contract?.mobileActionRefundWasTriggered}
-                  />
+                  // a trade on a non-VIP Sell Offer canceled before the move:
+                  // the phone refunds that offer's escrow (offer-level action)
+                  scenario.contract?.escrowV4?.originSellOfferId != null &&
+                  !scenario.contract?.escrowV4?.moveTxId ? (
+                    <PendingBtn
+                      label="Confirm refund in mobile app"
+                      type="refundEscrow"
+                      actionId={scenario.contract?.originMobileActionRefundWasTriggered ?? true}
+                    />
+                  ) : (
+                    <PendingBtn
+                      label="Confirm refund in mobile app"
+                      type="refundEscrowContract"
+                      actionId={scenario.contract?.mobileActionRefundWasTriggered}
+                    />
+                  )
                 ) : (
                   <SlideToConfirm
                     key={refundSliderKey}

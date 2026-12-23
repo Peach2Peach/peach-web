@@ -447,6 +447,9 @@ export function MultiEscrowFunding({
     (r) => r.status !== "failed" && r.escrowAddress,
   );
   const selected = validResults[selectedIdx] || validResults[0];
+  // a non-VIP Sell Offer is funded with its move fee on top of its amount
+  const fundingAmountOf = (r) => r?.fundingAmount ?? amtFixed;
+  const selectedAmount = fundingAmountOf(selected);
 
   function isDispatchable(r) {
     return (
@@ -468,7 +471,7 @@ export function MultiEscrowFunding({
   }
 
   function copyWithAmount(addr, idx) {
-    const uri = `bitcoin:${addr}?amount=${(amtFixed / 1e8).toFixed(8)}`;
+    const uri = `bitcoin:${addr}?amount=${(fundingAmountOf(validResults[idx]) / 1e8).toFixed(8)}`;
     navigator.clipboard.writeText(uri).catch(() => {});
     setCopiedKey(`uri-${idx}`);
     setTimeout(() => setCopiedKey(null), 2000);
@@ -563,11 +566,18 @@ export function MultiEscrowFunding({
           <div style={{textAlign:"center",marginBottom:14}}>
             <label className="field-label" style={{marginBottom:6,display:"block"}}>Amount to send</label>
             <div style={{display:"flex",alignItems:"center",justifyContent:"center",gap:12}}>
-              <SatsAmount sats={amtFixed} fontSize="1.6rem"/>
+              <SatsAmount sats={selectedAmount} fontSize="1.6rem"/>
               <span style={{fontSize:".88rem",color:"var(--black-65)",fontWeight:600}}>
-                ≈ {currSym(displayCurrency)}{priced ? fmtEur(satsToFiat(amtFixed,effP)) : PRICE_PLACEHOLDER}
+                ≈ {currSym(displayCurrency)}{priced ? fmtEur(satsToFiat(selectedAmount,effP)) : PRICE_PLACEHOLDER}
               </span>
             </div>
+            {selected?.moveFee > 0 && (
+              <div style={{fontSize:".74rem",color:"var(--black-65)",fontWeight:500,lineHeight:1.5,marginTop:6}}>
+                Extra {fmt(selected.moveFee)} sats
+                {priced ? ` (${currSym(displayCurrency)}${fmtEur(satsToFiat(selected.moveFee,effP))})` : ""}
+                {" "}are required for the network fee when the trade starts.
+              </div>
+            )}
           </div>
           <div
             style={{
@@ -611,7 +621,7 @@ export function MultiEscrowFunding({
               <QRCodeSVG
                 value={
                   qrWithAmount
-                    ? `bitcoin:${selected.escrowAddress}?amount=${(amtFixed / 1e8).toFixed(8)}`
+                    ? `bitcoin:${selected.escrowAddress}?amount=${(selectedAmount / 1e8).toFixed(8)}`
                     : selected.escrowAddress
                 }
                 size={140}

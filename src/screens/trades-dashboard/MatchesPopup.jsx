@@ -852,6 +852,9 @@ export default function MatchesPopup({
                 {m.user.badges.includes("fast") && (
                   <Badge label="fast" icon="⚡" />
                 )}
+                {m.user.badges.includes("vipSeller") && (
+                  <Badge label="VIP seller" icon="🛡️" />
+                )}
                 <RepeatTraderBadge userId={m.user.peachId} />
               </div>
             </div>
@@ -1496,6 +1499,9 @@ export default function MatchesPopup({
                       )}
                       {m.user.badges.includes("fast") && (
                         <Badge label="fast" icon="⚡" />
+                      )}
+                      {m.user.badges.includes("vipSeller") && (
+                        <Badge label="VIP seller" icon="🛡️" />
                       )}
                       <RepeatTraderBadge userId={m.user.peachId} />
                     </div>

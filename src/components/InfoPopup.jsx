@@ -70,7 +70,7 @@ export function InfoDot({ onClick, ariaLabel }) {
 }
 
 // ── Pre-canned: Peach badges explainer ──
-// Single source of truth for the four badge descriptions. Mounted by every
+// Single source of truth for the five badge descriptions. Mounted by every
 // clickable badge across the app; copy is verbatim from the mobile help popup.
 export function BadgesInfoPopup({ onClose }) {
   return (
@@ -94,6 +94,13 @@ export function BadgesInfoPopup({ onClose }) {
         <div className="ip-badge-body">
           <div className="ip-badge-name">early adopter</div>
           <div className="ip-badge-desc">These fine people have been with us from the very beginning!</div>
+        </div>
+      </div>
+      <div className="ip-badge-row">
+        <span className="ip-badge-ico" aria-hidden="true">🛡️</span>
+        <div className="ip-badge-body">
+          <div className="ip-badge-name">VIP seller</div>
+          <div className="ip-badge-desc">A VIP seller has a strong selling track record on Peach. Their sell offers are traded directly from their own escrow, without moving the sats to a new one when a trade starts.</div>
         </div>
       </div>
       <div className="ip-badge-row">

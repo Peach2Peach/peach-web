@@ -37,6 +37,7 @@ import { CurrencyDropdown } from "../../components/Navbars.jsx";
 import MobilePendingButton from "../../components/MobilePendingButton.jsx";
 import { syncPMsToServer } from "../../utils/pmSync.js";
 import Toast from "../../components/Toast.jsx";
+import { getNewSellOfferFunding, SELL_OFFER_APP_VERSION } from "../../utils/moveFee.js";
 
 // POST /v069/buyOffer answers `{ ids: [...] }` instead of the offer.
 // Each request here creates a single offer, so the first id is the one.
@@ -360,6 +361,9 @@ export default function OfferCreation({ initialType="buy" }) {
   const [publishing,   setPublishing]   = useState(false);
   const [publishError, setPublishError] = useState(null);
   const [escrowAddress, setEscrowAddress] = useState(null);
+  // what to fund the single Sell Offer with: its amount, plus the move fee of
+  // a non-VIP Sell Offer (escrowVersion 5)
+  const [sellOfferFunding, setSellOfferFunding] = useState(null);
   const [sellOfferId,   setSellOfferId]   = useState(null);
   // instantTradeSignature from /offer/:id/details (undefined until loaded, null = not declared)
   const [sellOfferDeclaration, setSellOfferDeclaration] = useState(undefined);
@@ -461,6 +465,7 @@ export default function OfferCreation({ initialType="buy" }) {
     for (const k of SHARED_FORM_KEYS) if (persisted[k] !== undefined) base[k] = persisted[k];
     return base;
   });
+  const sellFundingAmount = sellOfferFunding?.fundingAmount ?? form.amtFixed;
   const [advancedExpanded, setAdvancedExpanded] = useState(false);
   const [savedPayoutAddress, setSavedPayoutAddress] = useState(null);
   const [editingPremiumInline, setEditingPremiumInline] = useState(false);
@@ -658,7 +663,7 @@ export default function OfferCreation({ initialType="buy" }) {
         detail: {
           offerId: String(sellOfferId),
           variant,
-          expectedSats: form.amtFixed || null,
+          expectedSats: sellFundingAmount || null,
           fundedSats: fundedSats || null,
         },
       }));
@@ -796,7 +801,7 @@ export default function OfferCreation({ initialType="buy" }) {
   function setF(k,v){ setForm(f=>({...f,[k]:v})); }
 
   function reset(){
-    setStep(0);setDone(false);setEscrowFunded(false);setFundingStatus(null);setPublishError(null);setEscrowAddress(null);setSellOfferId(null);setSellOfferDeclaration(undefined);
+    setStep(0);setDone(false);setEscrowFunded(false);setFundingStatus(null);setPublishError(null);setEscrowAddress(null);setSellOfferFunding(null);setSellOfferId(null);setSellOfferDeclaration(undefined);
     // Preserve shared params (amount, premium, advanced options, PMs) across
     // resets so Buy↔Sell switches and post-publish resets don't lose them.
     setForm(f => { const base = initForm(f.selectedMethodIds);
@@ -1027,7 +1032,7 @@ export default function OfferCreation({ initialType="buy" }) {
               try {
                 const returnAddress = resolveReturnAddress(i);
                 const sellPayload = {
-                  type: "ask", amount: form.amtFixed, escrowVersion: 2,
+                  type: "ask", amount: form.amtFixed, escrowVersion: 2, version: SELL_OFFER_APP_VERSION,
                   ...buildPricePayload(),
                   meansOfPayment, paymentData, returnAddress,
                   ...(buildInstantTradeCriteria() ? { instantTradeCriteria: buildInstantTradeCriteria() } : {}),
@@ -1048,8 +1053,9 @@ export default function OfferCreation({ initialType="buy" }) {
                 const escrowData = await escrowRes.json().catch(()=>null);
                 if(!escrowRes.ok) throw new Error(escrowData?.error || escrowData?.message || `Escrow creation failed ${escrowRes.status}`);
 
-                results.push({ offerId: String(newOfferId), escrowAddress: escrowData.escrow, status: "escrow_ready", fundingStatus: null, error: null });
-                addPendingEscrow(newOfferId, form.amtFixed);
+                const funding = getNewSellOfferFunding(form.amtFixed, offerData);
+                results.push({ offerId: String(newOfferId), escrowAddress: escrowData.escrow, status: "escrow_ready", fundingStatus: null, error: null, ...funding });
+                addPendingEscrow(newOfferId, funding.fundingAmount);
               } catch(e) {
                 results.push({ offerId: null, escrowAddress: null, status: "failed", fundingStatus: null, error: e.message });
               }
@@ -1067,7 +1073,7 @@ export default function OfferCreation({ initialType="buy" }) {
             // ── SINGLE SELL ──
             const returnAddress = resolveReturnAddress(0);
             const sellPayload = {
-              type: "ask", amount: form.amtFixed, escrowVersion: 2,
+              type: "ask", amount: form.amtFixed, escrowVersion: 2, version: SELL_OFFER_APP_VERSION,
               ...buildPricePayload(),
               meansOfPayment, paymentData, returnAddress,
               ...(buildInstantTradeCriteria() ? { instantTradeCriteria: buildInstantTradeCriteria() } : {}),
@@ -1088,9 +1094,11 @@ export default function OfferCreation({ initialType="buy" }) {
             const escrowData = await escrowRes.json().catch(()=>null);
             if(!escrowRes.ok) throw new Error(escrowData?.error || escrowData?.message || `Escrow creation failed ${escrowRes.status}`);
 
+            const funding = getNewSellOfferFunding(form.amtFixed, offerData);
             setSellOfferId(newOfferId);
             setEscrowAddress(escrowData.escrow);
-            addPendingEscrow(newOfferId, form.amtFixed);
+            setSellOfferFunding(funding);
+            addPendingEscrow(newOfferId, funding.fundingAmount);
             setStep(2);
           }
         }catch(err){
@@ -1264,7 +1272,7 @@ export default function OfferCreation({ initialType="buy" }) {
       try {
         const returnAddress = deriveReturnAddress(auth.xpub, nextIdx++);
         const payload = {
-          type:"ask", amount:form.amtFixed, escrowVersion:2,
+          type:"ask", amount:form.amtFixed, escrowVersion:2, version:SELL_OFFER_APP_VERSION,
           ...buildPricePayload(),
           meansOfPayment, paymentData, returnAddress,
           ...(buildInstantTradeCriteria()?{instantTradeCriteria:buildInstantTradeCriteria()}:{}),
@@ -1280,7 +1288,9 @@ export default function OfferCreation({ initialType="buy" }) {
         const escrowRes = await post(`/offer/${newOfferId}/escrow`, { publicKey:pubKeyHex, derivationPathVersion:2 });
         const escrowData = await escrowRes.json().catch(()=>null);
         if(!escrowRes.ok) throw new Error(escrowData?.error||escrowData?.message||`Escrow failed ${escrowRes.status}`);
-        updated[idx] = { offerId:String(newOfferId), escrowAddress:escrowData.escrow, status:"escrow_ready", fundingStatus:null, error:null };
+        const funding = getNewSellOfferFunding(form.amtFixed, offerData);
+        updated[idx] = { offerId:String(newOfferId), escrowAddress:escrowData.escrow, status:"escrow_ready", fundingStatus:null, error:null, ...funding };
+        addPendingEscrow(newOfferId, funding.fundingAmount);
       } catch(e){
         updated[idx] = { offerId:null, escrowAddress:null, status:"failed", fundingStatus:null, error:e.message };
       }
@@ -2106,12 +2116,20 @@ export default function OfferCreation({ initialType="buy" }) {
                       )}
                     </span>
                   </div>
+                  {sellOfferFunding?.moveFee > 0 && (
+                    <div style={{fontSize:".74rem",color:"var(--black-65)",fontWeight:500,
+                      lineHeight:1.5,marginTop:-12,marginBottom:16,textAlign:"center"}}>
+                      Extra {fmt(sellOfferFunding.moveFee)} sats
+                      {hasPrice(activeEffP) ? ` (${currSym(activeCurrency)}${fmtEur(satsToFiat(sellOfferFunding.moveFee,activeEffP))})` : ""}
+                      {" "}are required for the network fee when the trade starts.
+                    </div>
+                  )}
                   <div style={{textAlign:"center",marginBottom:14}}>
                     <label className="field-label" style={{marginBottom:6,display:"block"}}>Amount to send</label>
                     <div style={{display:"flex",alignItems:"center",justifyContent:"center",gap:12}}>
-                      <SatsAmount sats={form.amtFixed} fontSize="1.6rem"/>
+                      <SatsAmount sats={sellFundingAmount} fontSize="1.6rem"/>
                       <span style={{fontSize:".88rem",color:"var(--black-65)",fontWeight:600}}>
-                        ≈ {currSym(activeCurrency)}{fmtEur(satsToFiat(form.amtFixed,activeEffP))}
+                        ≈ {currSym(activeCurrency)}{fmtEur(satsToFiat(sellFundingAmount,activeEffP))}
                       </span>
                     </div>
                   </div>
@@ -2131,7 +2149,7 @@ export default function OfferCreation({ initialType="buy" }) {
                       ) : (
                         <QRCodeSVG
                           value={qrWithAmount
-                            ? `bitcoin:${escrowAddress}?amount=${(form.amtFixed / 1e8).toFixed(8)}`
+                            ? `bitcoin:${escrowAddress}?amount=${(sellFundingAmount / 1e8).toFixed(8)}`
                             : escrowAddress}
                           size={140} level="L" bgColor="#ffffff" fgColor="#2B1911"
                         />

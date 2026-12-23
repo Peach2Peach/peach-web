@@ -327,7 +327,7 @@ export default function OtherUserPage() {
                           style={{ cursor:"pointer" }}
                           onClick={() => setBadgesHelpOpen(true)}
                         >
-                          {b === "ambassador" ? "early adopter" : b}
+                          {b === "ambassador" ? "early adopter" : b === "vipSeller" ? "VIP seller" : b}
                         </span>
                       ))}
                       <RepeatTraderBadge userId={userId} />
