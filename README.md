@@ -65,15 +65,7 @@ docker compose up --build
 
 The image makes API calls **directly** from the browser to `VITE_API_URL`. The upstream API must allow your deployment origin via CORS — there is no proxy in front.
 
-## Deploy to GitHub Pages
-
-The repo also ships with a GitHub Actions workflow under `.github/workflows/`. To use it on a fork hosted at a subpath:
-
-```bash
-BASE_PATH=/your-repo-name/ npm run build
-```
-
-`vite.config.js` reads `BASE_PATH` (defaults to `/`). The legacy Cloudflare Worker proxy in `cloudflare/` is no longer wired into the app — leave it or delete it as you prefer.
+To host under a subpath, build with `BASE_PATH=/your-subpath/ npm run build`. `vite.config.js` reads `BASE_PATH` (defaults to `/`). The legacy Cloudflare Worker proxy in `cloudflare/` is no longer wired into the app — leave it or delete it as you prefer.
 
 ---
 

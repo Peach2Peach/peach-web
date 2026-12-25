@@ -2,8 +2,8 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import { nodePolyfills } from 'vite-plugin-node-polyfills'
 
-// Served at root by default (Docker image). For subpath hosting like
-// GitHub Pages, build with `BASE_PATH=/peach-web/ npm run build`.
+// Served at root by default (Docker image). For subpath hosting,
+// build with `BASE_PATH=/your-subpath/ npm run build`.
 //
 // nodePolyfills() ships Buffer + crypto + stream shims required by
 // bip322-js (and its transitive bitcoinjs-lib / bitcoinjs-message). Only the
