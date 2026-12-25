@@ -9,7 +9,7 @@
 // On regtest the gate is always open, so offer creation can be tested freely.
 import { IS_REGTEST } from "./network.js";
 
-export const MIN_TRADES_FOR_OFFER_CREATION = 20;
+export const MIN_TRADES_FOR_OFFER_CREATION = 3;
 
 export function canCreateOffers(profile, { isRegtest = IS_REGTEST } = {}) {
   if (isRegtest) return true;

@@ -5,17 +5,17 @@ import { canCreateOffers, MIN_TRADES_FOR_OFFER_CREATION } from "./offerCreationG
 const onMainnet = (profile) => canCreateOffers(profile, { isRegtest: false });
 
 describe("canCreateOffers", () => {
-  it("uses a threshold of 20 trades", () => {
-    expect(MIN_TRADES_FOR_OFFER_CREATION).toBe(20);
+  it("uses a threshold of 3 trades", () => {
+    expect(MIN_TRADES_FOR_OFFER_CREATION).toBe(3);
   });
 
-  it("allows users with at least 20 trades", () => {
-    expect(onMainnet({ trades: 20 })).toBe(true);
+  it("allows users with at least 3 trades", () => {
+    expect(onMainnet({ trades: 3 })).toBe(true);
     expect(onMainnet({ trades: 500 })).toBe(true);
   });
 
-  it("blocks users with fewer than 20 trades", () => {
-    expect(onMainnet({ trades: 19 })).toBe(false);
+  it("blocks users with fewer than 3 trades", () => {
+    expect(onMainnet({ trades: 2 })).toBe(false);
     expect(onMainnet({ trades: 0 })).toBe(false);
   });
 
@@ -25,7 +25,7 @@ describe("canCreateOffers", () => {
   });
 
   it("does not treat kyc: false as verified", () => {
-    expect(onMainnet({ kyc: false, trades: 5 })).toBe(false);
+    expect(onMainnet({ kyc: false, trades: 2 })).toBe(false);
   });
 
   it("allows whitelisted users regardless of trade count", () => {
@@ -34,7 +34,7 @@ describe("canCreateOffers", () => {
   });
 
   it("does not treat whitelisted: false as whitelisted", () => {
-    expect(onMainnet({ whitelisted: false, trades: 5 })).toBe(false);
+    expect(onMainnet({ whitelisted: false, trades: 2 })).toBe(false);
   });
 
   it("always allows on regtest, even without a profile", () => {
