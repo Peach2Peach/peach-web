@@ -76,6 +76,8 @@ export function ProfileSubScreen({ onBack }) {
   const navigate = useNavigate();
   const { get, auth, isLoggedIn } = useApi();
   const { blockedUsers } = useAuth();
+  // Refetch on every open so blocks made on mobile show up too.
+  useEffect(() => { refreshBlockedUsers(); }, []);
   const liveProfile = auth?.profile ?? null;
 
   const peachId = auth?.peachId ? formatPeachId(auth.peachId) : "—";
@@ -214,7 +216,7 @@ export function ProfileSubScreen({ onBack }) {
             <div className="mp-card-row">
               <div>
                 <div className="mp-card-title">Blocked Users</div>
-                <div className="mp-stat-val">{blockedUsers?.count ?? 0}</div>
+                <div className="mp-stat-val">{blockedUsers?.count ?? "—"}</div>
               </div>
               <span style={{ color: "var(--primary)", fontSize: "1.4rem", fontWeight: 700 }}>→</span>
             </div>

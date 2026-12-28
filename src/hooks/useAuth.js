@@ -14,31 +14,36 @@ function notifyBlockedUsers(value) {
 }
 
 /**
- * Fetch GET /v069/selfUser/blockedUsers and stash the result on
- * window.__PEACH_AUTH__.blockedUsers. Persists into sessionStorage so the
- * count survives a page refresh, and notifies all useAuth() subscribers so
- * surfaces showing the count re-render.
+ * Refresh the blocked-users count from GET /v069/selfUser (`blockedUserIds`),
+ * the same source as the mobile app's counter. Not /selfUser/blockedUsers: that
+ * loads every blocked user's full record, so one bad record fails the request.
+ *
+ * Stored as { count } on window.__PEACH_AUTH__.blockedUsers and in
+ * sessionStorage. On failure the prior value is kept; null means "not known",
+ * which must not be displayed as 0.
  */
 export async function refreshBlockedUsers() {
   const auth = window.__PEACH_AUTH__;
   if (!auth?.token || !auth?.baseUrl) return;
-  let next = auth.blockedUsers ?? { count: 0, list: [] };
+  let ids;
   try {
     const v069Base = auth.baseUrl.replace(/\/v1$/, "/v069");
-    const res = await fetch(`${v069Base}/selfUser/blockedUsers`, {
+    const res = await fetch(`${v069Base}/selfUser`, {
       headers: { Authorization: `Bearer ${auth.token}` },
     });
-    if (res.ok) {
-      const data = await res.json();
-      const list = Array.isArray(data?.users) ? data.users : [];
-      next = { count: list.length, list };
-    }
-  } catch {
-    // Silent fallback: keep prior value.
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    ids = (data?.user ?? data)?.blockedUserIds;
+    if (!Array.isArray(ids)) throw new Error("blockedUserIds missing");
+  } catch (err) {
+    console.warn("[useAuth] blocked-users count refresh failed:", err.message);
+    return;
   }
-  auth.blockedUsers = next;
+  // Logged out (or switched account) while fetching: don't re-persist the old session.
+  if (window.__PEACH_AUTH__ !== auth) return;
+  auth.blockedUsers = { count: ids.length };
   try { sessionStorage.setItem("peach_auth", JSON.stringify(auth)); } catch {}
-  notifyBlockedUsers(next);
+  notifyBlockedUsers(auth.blockedUsers);
 }
 
 export function useAuth() {
@@ -53,7 +58,7 @@ export function useAuth() {
   const [showAvatarMenu, setShowAvatarMenu] = useState(false);
 
   const [blockedUsers, setBlockedUsers] = useState(
-    () => window.__PEACH_AUTH__?.blockedUsers ?? { count: 0, list: [] }
+    () => window.__PEACH_AUTH__?.blockedUsers ?? null
   );
 
   useEffect(() => {
@@ -73,7 +78,7 @@ export function useAuth() {
     window.__PEACH_AUTH__ = null;
     setIsLoggedIn(false);
     setShowAvatarMenu(false);
-    notifyBlockedUsers({ count: 0, list: [] });
+    notifyBlockedUsers(null);
     try { localStorage.setItem("peach_logged_in", "false"); } catch {}
     try { sessionStorage.removeItem("peach_auth"); } catch {}
   };

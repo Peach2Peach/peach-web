@@ -291,6 +291,8 @@ export default function PeachAuth() {
   const isPhone =
     /iPhone|iPod/.test(navigator.userAgent) ||
     /Android.*Mobile/i.test(navigator.userAgent);
+  // Signing in on the phone itself is iPhone-only; Android phones get a notice.
+  const isAndroidPhone = /Android.*Mobile/i.test(navigator.userAgent);
 
   // ─── QR AUTH (real handshake) ──────────────────────────────────────────────
   const {
@@ -426,6 +428,212 @@ export default function PeachAuth() {
 
   // ─── MOBILE VIEW ──────────────────────────────────────────────────────────
   if (isMobile) {
+    // "New to Peach?" store links — shown on iPhone and Android layouts
+    const mobileDownload = (
+      <div
+        id="peach-download"
+        style={{
+          borderTop: "1px solid var(--black-10)",
+          paddingTop: 18,
+          scrollMarginTop: 80,
+        }}
+      >
+        <div
+          style={{
+            fontSize: "1.1rem",
+            fontWeight: 800,
+            color: "var(--black)",
+            letterSpacing: "-.02em",
+            marginBottom: 8,
+          }}
+        >
+          New to Peach?
+        </div>
+        <p
+          style={{
+            fontSize: ".78rem",
+            color: "var(--black-65)",
+            fontWeight: 500,
+            lineHeight: 1.55,
+            marginBottom: 12,
+          }}
+        >
+          Peach accounts are created on the mobile app — your Bitcoin
+          keys are generated and stored securely on your phone.
+          Download it first, then{" "}
+          {isAndroidPhone
+            ? "open this page on a computer to sign in."
+            : "come back here to sign in."}
+        </p>
+        <div
+          style={{
+            display: "grid",
+            gridTemplateColumns: "1fr 1fr",
+            gap: 8,
+          }}
+        >
+          <a
+            href="https://testflight.apple.com/join/wfSPFEWG"
+            target="_blank"
+            rel="noreferrer"
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 7,
+              padding: "10px 12px",
+              borderRadius: 10,
+              textDecoration: "none",
+              border: "1.5px solid var(--black-10)",
+              background: "var(--surface)",
+              fontSize: ".75rem",
+              fontWeight: 700,
+              color: "var(--black)",
+            }}
+          >
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="var(--black)"
+            >
+              <path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.8-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M13 3.5c.73-.83 1.94-1.46 2.94-1.5.13 1.17-.34 2.35-1.04 3.19-.69.85-1.83 1.51-2.95 1.42-.15-1.15.41-2.35 1.05-3.11z" />
+            </svg>
+            App Store
+          </a>
+          <a
+            href="https://play.google.com/store/apps/details?id=com.peachbitcoin.peach.mainnet"
+            target="_blank"
+            rel="noreferrer"
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 7,
+              padding: "10px 12px",
+              borderRadius: 10,
+              textDecoration: "none",
+              border: "1.5px solid var(--black-10)",
+              background: "var(--surface)",
+              fontSize: ".75rem",
+              fontWeight: 700,
+              color: "var(--black)",
+            }}
+          >
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="var(--black)"
+            >
+              <path d="M3 20.5v-17c0-.83.94-1.3 1.6-.8l14 8.5c.6.36.6 1.24 0 1.6l-14 8.5c-.66.5-1.6.03-1.6-.8z" />
+            </svg>
+            Google Play
+          </a>
+          <a
+            href="https://peachbitcoin.com/apk/"
+            target="_blank"
+            rel="noreferrer"
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 7,
+              padding: "10px 12px",
+              borderRadius: 10,
+              textDecoration: "none",
+              border: "1.5px solid var(--black-10)",
+              background: "var(--surface)",
+              fontSize: ".75rem",
+              fontWeight: 700,
+              color: "var(--black)",
+            }}
+          >
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="var(--black)"
+              strokeWidth="2.2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M12 3v12" />
+              <path d="m7 10 5 5 5-5" />
+              <path d="M5 21h14" />
+            </svg>
+            APK
+          </a>
+          <a
+            href="https://zapstore.dev/apps/com.peachbitcoin.peach.mainnet"
+            target="_blank"
+            rel="noreferrer"
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 7,
+              padding: "10px 12px",
+              borderRadius: 10,
+              textDecoration: "none",
+              border: "1.5px solid var(--black-10)",
+              background: "var(--surface)",
+              fontSize: ".75rem",
+              fontWeight: 700,
+              color: "var(--black)",
+            }}
+          >
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="var(--black)"
+            >
+              <path d="M13 2 3 14h7l-1 8 10-12h-7l1-8z" />
+            </svg>
+            zap.store
+          </a>
+        </div>
+      </div>
+    );
+
+    const mobileHeader = (
+      <div style={{ textAlign: "center" }}>
+        <div
+          style={{
+            display: "flex",
+            justifyContent: "center",
+            marginBottom: 14,
+          }}
+        >
+          <PeachIcon size={52} />
+        </div>
+        <h1
+          style={{
+            fontSize: "1.55rem",
+            fontWeight: 800,
+            letterSpacing: "-.03em",
+            lineHeight: 1.2,
+            marginBottom: 10,
+          }}
+        >
+          Sign in to
+          <br />
+          <span
+            style={{
+              background: "var(--grad)",
+              WebkitBackgroundClip: "text",
+              WebkitTextFillColor: "transparent",
+              backgroundClip: "text",
+            }}
+          >
+            start exchanging Bitcoin peer-to-peer.
+          </span>
+        </h1>
+      </div>
+    );
+
     return (
       <>
         <style>{`
@@ -459,42 +667,48 @@ export default function PeachAuth() {
               animation: "fadeUp .4s ease both",
             }}
           >
-            {phase !== "success" ? (
+            {phase !== "success" && isAndroidPhone ? (
               <>
-                {/* Header */}
-                <div style={{ textAlign: "center" }}>
-                  <div
+                {mobileHeader}
+                <div
+                  style={{
+                    padding: "16px 14px",
+                    borderRadius: 12,
+                    background: "var(--warning-soft)",
+                    border: "1.5px solid var(--warning)",
+                    fontSize: ".85rem",
+                    color: "var(--black-75)",
+                    fontWeight: 500,
+                    lineHeight: 1.55,
+                    textAlign: "center",
+                  }}
+                >
+                  <strong style={{ color: "var(--black)" }}>
+                    On mobile, Peach Web is only available on iPhone.
+                  </strong>
+                  <br />
+                  Open this page on a computer and scan the QR code
+                  with your{" "}
+                  <a
+                    href="https://play.google.com/store/apps/details?id=com.peachbitcoin.peach.mainnet"
+                    target="_blank"
+                    rel="noreferrer"
                     style={{
-                      display: "flex",
-                      justifyContent: "center",
-                      marginBottom: 14,
+                      color: "var(--primary)",
+                      fontWeight: 700,
+                      textDecoration: "underline",
                     }}
                   >
-                    <PeachIcon size={52} />
-                  </div>
-                  <h1
-                    style={{
-                      fontSize: "1.55rem",
-                      fontWeight: 800,
-                      letterSpacing: "-.03em",
-                      lineHeight: 1.2,
-                      marginBottom: 10,
-                    }}
-                  >
-                    Sign in to
-                    <br />
-                    <span
-                      style={{
-                        background: "var(--grad)",
-                        WebkitBackgroundClip: "text",
-                        WebkitTextFillColor: "transparent",
-                        backgroundClip: "text",
-                      }}
-                    >
-                      start exchanging Bitcoin peer-to-peer.
-                    </span>
-                  </h1>
+                    Peach App
+                  </a>
+                  .
                 </div>
+
+                {mobileDownload}
+              </>
+            ) : phase !== "success" ? (
+              <>
+                {mobileHeader}
 
                 {/* Instructions — connect from mobile app */}
                 <div
@@ -604,7 +818,7 @@ export default function PeachAuth() {
                         lineHeight: 1.5,
                       }}
                     >
-                      Looks like the Peach app isn't installed on this device.{" "}
+                      Looks like the Peach Wallet App (iPhone) isn't installed on this device.{" "}
                       <a
                         href="#peach-download"
                         onClick={(e) => {
@@ -939,170 +1153,7 @@ export default function PeachAuth() {
                   </span>
                 </div>
 
-                {/* New to Peach — mobile */}
-                <div
-                  id="peach-download"
-                  style={{
-                    borderTop: "1px solid var(--black-10)",
-                    paddingTop: 18,
-                    scrollMarginTop: 80,
-                  }}
-                >
-                  <div
-                    style={{
-                      fontSize: "1.1rem",
-                      fontWeight: 800,
-                      color: "var(--black)",
-                      letterSpacing: "-.02em",
-                      marginBottom: 8,
-                    }}
-                  >
-                    New to Peach?
-                  </div>
-                  <p
-                    style={{
-                      fontSize: ".78rem",
-                      color: "var(--black-65)",
-                      fontWeight: 500,
-                      lineHeight: 1.55,
-                      marginBottom: 12,
-                    }}
-                  >
-                    Peach accounts are created on the mobile app — your Bitcoin
-                    keys are generated and stored securely on your phone.
-                    Download it first, then come back here to sign in.
-                  </p>
-                  <div
-                    style={{
-                      display: "grid",
-                      gridTemplateColumns: "1fr 1fr",
-                      gap: 8,
-                    }}
-                  >
-                    <a
-                      href="https://testflight.apple.com/join/wfSPFEWG"
-                      target="_blank"
-                      rel="noreferrer"
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        gap: 7,
-                        padding: "10px 12px",
-                        borderRadius: 10,
-                        textDecoration: "none",
-                        border: "1.5px solid var(--black-10)",
-                        background: "var(--surface)",
-                        fontSize: ".75rem",
-                        fontWeight: 700,
-                        color: "var(--black)",
-                      }}
-                    >
-                      <svg
-                        width="16"
-                        height="16"
-                        viewBox="0 0 24 24"
-                        fill="var(--black)"
-                      >
-                        <path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.8-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M13 3.5c.73-.83 1.94-1.46 2.94-1.5.13 1.17-.34 2.35-1.04 3.19-.69.85-1.83 1.51-2.95 1.42-.15-1.15.41-2.35 1.05-3.11z" />
-                      </svg>
-                      App Store
-                    </a>
-                    <a
-                      href="https://play.google.com/store/apps/details?id=com.peachbitcoin.peach.mainnet"
-                      target="_blank"
-                      rel="noreferrer"
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        gap: 7,
-                        padding: "10px 12px",
-                        borderRadius: 10,
-                        textDecoration: "none",
-                        border: "1.5px solid var(--black-10)",
-                        background: "var(--surface)",
-                        fontSize: ".75rem",
-                        fontWeight: 700,
-                        color: "var(--black)",
-                      }}
-                    >
-                      <svg
-                        width="16"
-                        height="16"
-                        viewBox="0 0 24 24"
-                        fill="var(--black)"
-                      >
-                        <path d="M3 20.5v-17c0-.83.94-1.3 1.6-.8l14 8.5c.6.36.6 1.24 0 1.6l-14 8.5c-.66.5-1.6.03-1.6-.8z" />
-                      </svg>
-                      Google Play
-                    </a>
-                    <a
-                      href="https://peachbitcoin.com/apk/"
-                      target="_blank"
-                      rel="noreferrer"
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        gap: 7,
-                        padding: "10px 12px",
-                        borderRadius: 10,
-                        textDecoration: "none",
-                        border: "1.5px solid var(--black-10)",
-                        background: "var(--surface)",
-                        fontSize: ".75rem",
-                        fontWeight: 700,
-                        color: "var(--black)",
-                      }}
-                    >
-                      <svg
-                        width="16"
-                        height="16"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="var(--black)"
-                        strokeWidth="2.2"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      >
-                        <path d="M12 3v12" />
-                        <path d="m7 10 5 5 5-5" />
-                        <path d="M5 21h14" />
-                      </svg>
-                      APK
-                    </a>
-                    <a
-                      href="https://zapstore.dev/apps/com.peachbitcoin.peach.mainnet"
-                      target="_blank"
-                      rel="noreferrer"
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        gap: 7,
-                        padding: "10px 12px",
-                        borderRadius: 10,
-                        textDecoration: "none",
-                        border: "1.5px solid var(--black-10)",
-                        background: "var(--surface)",
-                        fontSize: ".75rem",
-                        fontWeight: 700,
-                        color: "var(--black)",
-                      }}
-                    >
-                      <svg
-                        width="16"
-                        height="16"
-                        viewBox="0 0 24 24"
-                        fill="var(--black)"
-                      >
-                        <path d="M13 2 3 14h7l-1 8 10-12h-7l1-8z" />
-                      </svg>
-                      zap.store
-                    </a>
-                  </div>
-                </div>
+                {mobileDownload}
               </>
             ) : (
               /* ── Mobile success ── */
