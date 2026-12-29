@@ -296,8 +296,7 @@ export function ReferralsSubScreen({ onBack }) {
   const pct = Math.min(100, (points / maxPoints) * 100);
   const rewards = [
     { label:"custom referral code", cost:100 },
-    { label:"2x no Peach fees",     cost:400 },
-    { label:"sweet sweet sats",     cost:300 },
+    { label:"1x no Peach fees",     cost:400 },
   ];
   const [selected, setSelected] = useState(null);
   const code = "PR00001S";
